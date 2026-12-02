@@ -8,20 +8,16 @@ carrying a non-transient status code stays final.
 
 from __future__ import annotations
 
-import importlib.util
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from scripts import recheck_broken_links as module
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = ROOT / "scripts" / "recheck_broken_links.py"
-
-spec = importlib.util.spec_from_file_location("recheck_broken_links", SCRIPT_PATH)
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)  # type: ignore[union-attr]
 
 
 # A trimmed copy of a real lychee report: summary table, per-input error
@@ -246,10 +242,10 @@ def test_asks_a_duplicated_url_only_once() -> None:
     assert result.recovered == ["https://a.example/x"]
 
 
-def test_default_fetch_sends_a_head_with_the_configured_user_agent() -> None:
+def test_default_fetch_sends_a_get_with_the_configured_user_agent() -> None:
     seen: dict[str, object] = {}
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _head_handler(seen))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _get_handler(seen))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -261,12 +257,12 @@ def test_default_fetch_sends_a_head_with_the_configured_user_agent() -> None:
         server.server_close()
 
     assert status == 200
-    assert seen.get("command") == "HEAD"
+    assert seen.get("command") == "GET"
     assert seen.get("user_agent") == "my-checker/2.0"
 
 
 def test_default_fetch_reports_a_rejected_status_as_an_answer() -> None:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _head_handler({}, status=404))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _get_handler({}, status=404))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -280,12 +276,12 @@ def test_default_fetch_reports_a_rejected_status_as_an_answer() -> None:
     assert status == 404
 
 
-def _head_handler(seen: dict[str, object], status: int = 200):
+def _get_handler(seen: dict[str, object], status: int = 200):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args) -> None:
             pass
 
-        def do_HEAD(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:  # noqa: N802
             seen["command"] = self.command
             seen["user_agent"] = self.headers.get("User-Agent")
             self.send_response(status)
@@ -319,6 +315,10 @@ def test_recheck_step_recovers_only_healthy_urls_and_never_reasks_a_404(
             pass
 
         def do_HEAD(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.end_headers()
+
+        def do_GET(self) -> None:  # noqa: N802
             requests.append(self.path)
             self.send_response(200 if self.path == "/healthy" else 404)
             self.send_header("Content-Length", "0")
@@ -336,6 +336,7 @@ def test_recheck_step_recovers_only_healthy_urls_and_never_reasks_a_404(
                     "## Errors per input",
                     f"- [ERROR] <{base}/healthy> | Connection reset by peer",
                     f"- [ERROR] <{base}/dead> | Connection reset by peer",
+                    f"- [503] <{base}/healthy#missing> | Rejected status code: 503",
                     "- [404] <https://example.com/final/> | Rejected status code: 404 Not Found",
                 ]
             )
@@ -370,7 +371,7 @@ def test_recheck_step_recovers_only_healthy_urls_and_never_reasks_a_404(
 def test_releases_the_gate_only_when_every_unanswered_link_recovered(
     tmp_path: Path,
 ) -> None:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _head_handler({}, status=200))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _get_handler({}, status=200))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -430,3 +431,33 @@ def test_recheck_never_raises_a_failure(tmp_path: Path) -> None:
     result = run_script({"LYCHEE_OUTPUT": str(report)})
 
     assert result.returncode == 0
+
+
+def test_recheck_follows_redirect_headers_without_reading_bodies() -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/redirect":
+                self.send_response(301)
+                self.send_header("Location", "/healthy")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            # Neither hop needs a body to establish the status. Keep the
+            # connection open until the caller has the final response headers.
+            finished.wait(2)
+
+    finished = threading.Event()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/redirect"
+            assert module.default_fetch(url, "lychee", timeout=1) == 200
+        finally:
+            finished.set()
+            server.shutdown()
+            thread.join()

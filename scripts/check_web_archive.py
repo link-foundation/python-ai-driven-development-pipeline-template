@@ -11,8 +11,14 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any
+
+if __package__:
+    from .lychee_report import failure_entry, failure_lines
+else:
+    from lychee_report import failure_entry, failure_lines
 
 WAYBACK_API = "https://archive.org/wayback/available?url="
 DEFAULT_LYCHEE_OUTPUT = Path("lychee/out.md")
@@ -20,20 +26,25 @@ REQUEST_TIMEOUT_SECONDS = 10
 REQUEST_DELAY_SECONDS = 0.5
 USER_AGENT = "broken-link-checker/1.0 (GitHub Actions CI)"
 
-STATUS_URL_PATTERN = re.compile(
-    r"\[(?:4\d\d|5\d\d|ERROR|TIMEOUT|UNKNOWN)\]\s+" r"(https?://[^\s)]+)",
-    re.IGNORECASE,
+LEGACY_BULLET = re.compile(
+    r"^\s*[*-]\s+.*?(?:<(https?://[^>]+)>|(https?://[^\s|)>\]]+))"
 )
-BULLET_URL_PATTERN = re.compile(
-    r"^\s*(?:\*|-)\s+.*?(https?://[^\s|)>\]]+)", re.MULTILINE
-)
+HTTP_URL = re.compile(r"https?://", re.IGNORECASE)
+
+
+class Availability(Enum):
+    """What the archive service established for a live URL."""
+
+    AVAILABLE = auto()
+    MISSING = auto()
+    UNKNOWN = auto()
 
 
 @dataclass(frozen=True)
 class ArchiveResult:
     """Availability details for one Wayback Machine snapshot."""
 
-    available: bool
+    availability: Availability
     archive_url: str | None = None
     timestamp: str | None = None
 
@@ -41,12 +52,18 @@ class ArchiveResult:
 def extract_broken_urls(content: str) -> list[str]:
     """Extract and deduplicate broken HTTP URLs from a lychee Markdown report."""
     urls: list[str] = []
-    for pattern in (STATUS_URL_PATTERN, BULLET_URL_PATTERN):
-        for match in pattern.finditer(content):
-            url = match.group(1).strip().rstrip(".,;!?")
-            if url not in urls:
-                urls.append(url)
-    return urls
+    for line in failure_lines(content):
+        entry = failure_entry(line)
+        if entry:
+            _, url, _ = entry
+        elif match := LEGACY_BULLET.match(line):
+            bracketed, bare = match.groups()
+            url = bracketed or bare.rstrip(".,;!?")
+        else:
+            continue
+        if HTTP_URL.match(url):
+            urls.append(url)
+    return list(dict.fromkeys(urls))
 
 
 def split_recovered_urls(
@@ -84,23 +101,37 @@ def check_wayback_machine(url: str) -> ArchiveResult:
     api_url = f"{WAYBACK_API}{urllib.parse.quote(url, safe='')}"
     try:
         payload = fetch_json(api_url)
-        snapshots = payload.get("archived_snapshots", {})
-        closest = snapshots.get("closest", {}) if isinstance(snapshots, dict) else {}
-        if not isinstance(closest, dict) or closest.get("available") is not True:
-            return ArchiveResult(available=False)
+        snapshots = payload.get("archived_snapshots")
+        if not isinstance(snapshots, dict):
+            msg = "invalid archived_snapshots object"
+            raise ValueError(msg)
+        if not snapshots:
+            return ArchiveResult(Availability.MISSING)
+        closest = snapshots.get("closest")
+        if not isinstance(closest, dict) or type(closest.get("available")) is not bool:
+            msg = "invalid closest snapshot"
+            raise ValueError(msg)
+        if not closest["available"]:
+            return ArchiveResult(Availability.MISSING)
 
         archive_url = closest.get("url")
         timestamp = closest.get("timestamp")
-        if not isinstance(archive_url, str) or not isinstance(timestamp, str):
-            return ArchiveResult(available=False)
+        if (
+            not isinstance(archive_url, str)
+            or not HTTP_URL.match(archive_url)
+            or not isinstance(timestamp, str)
+            or not re.fullmatch(r"[0-9]{14}", timestamp)
+        ):
+            msg = "invalid snapshot URL or timestamp"
+            raise ValueError(msg)
         return ArchiveResult(
-            available=True,
+            Availability.AVAILABLE,
             archive_url=re.sub(r"^http://", "https://", archive_url),
             timestamp=timestamp,
         )
-    except (OSError, TimeoutError, ValueError, json.JSONDecodeError) as error:
+    except (OSError, ValueError) as error:
         print(f"  Failed to check Wayback Machine for {url}: {error}")
-        return ArchiveResult(available=False)
+        return ArchiveResult(Availability.UNKNOWN)
 
 
 def format_timestamp(timestamp: str | None) -> str:
@@ -183,21 +214,26 @@ def main() -> int:
     for index, url in enumerate(broken_urls):
         print(f"Checking: {url}")
         result = check_wayback_machine(url)
-        if result.available:
+        if result.availability is Availability.AVAILABLE:
             report_archived(url, result)
         else:
             unarchived.append(url)
-            report_unarchived(url)
+            if result.availability is Availability.MISSING:
+                report_unarchived(url)
+            else:
+                print(
+                    "::notice title=Broken link - Web Archive lookup inconclusive::"
+                    f"Broken link detected: {url}. "
+                    "Check the Wayback Machine again when the service is available."
+                )
         if index < len(broken_urls) - 1:
             time.sleep(REQUEST_DELAY_SECONDS)
 
     all_archived = not unarchived
     set_output("all_archived", "true" if all_archived else "false")
-    if not all_archived:
-        print("Action required: fix or remove the broken links listed above.")
-        return 1
-    print("All broken links have Web Archive versions.")
-    return 0
+    if all_archived:
+        print("All broken links have Web Archive versions.")
+    return 1
 
 
 if __name__ == "__main__":
