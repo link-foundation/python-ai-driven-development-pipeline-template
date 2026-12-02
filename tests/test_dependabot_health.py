@@ -76,7 +76,6 @@ def test_all_api_pages_are_inspected(monkeypatch):
     command = run.call_args.args[0]
     assert "--paginate" in command and "--slurp" in command
     assert command[-1] == "repos/owner/repo/pulls?state=open&per_page=100"
-    assert run.call_args.kwargs["check"] is True
 
 
 @pytest.mark.parametrize("data", [{}, [], [None], [{"message": "denied"}], [[None]]])

@@ -28,6 +28,11 @@ import tomllib
 from enum import Enum, auto
 from pathlib import Path
 
+if __package__:
+    from .github_cli import run_gh
+else:
+    from github_cli import run_gh
+
 
 def run_command(
     cmd: list[str], check: bool = True, capture: bool = False
@@ -146,9 +151,8 @@ def dispatch_release_retry(bump_type: str, description: str) -> None:
         raise ValueError(
             "Main advanced; rerun CI on main (dispatch credentials missing)"
         )
-    run_command(
+    result = run_gh(
         [
-            "gh",
             "workflow",
             "run",
             "release.yml",
@@ -160,8 +164,12 @@ def dispatch_release_retry(bump_type: str, description: str) -> None:
             f"bump_type={bump_type}",
             "--raw-field",
             f"description={description}",
-        ]
+        ],
+        mode="dispatch",
     )
+    if result.stderr:
+        print(result.stderr, file=sys.stderr, end="")
+    result.check_returncode()
     set_github_output("release_deferred", "true")
     print("::notice::Main advanced; dispatched full CI and release on the new head.")
 

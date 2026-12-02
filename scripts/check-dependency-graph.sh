@@ -28,7 +28,7 @@ for attempt in 1 2 3; do
   fi
   if [ "$attempt" -lt 3 ]; then
     echo "Dependency graph probe returned no definite answer (attempt $attempt/3); retrying."
-    sleep "$retry_seconds"
+    sleep "$((retry_seconds * 2 ** (attempt - 1)))"
   fi
 done
 
