@@ -9,6 +9,11 @@ on: # zizmor: ignore[dangerous-triggers]
 
 permissions: {}
 
+env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: main
+
 jobs:
   rerun:
     name: Rerun jobs GitHub could not assign
