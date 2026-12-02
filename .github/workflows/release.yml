@@ -5,7 +5,7 @@ on:
     branches:
       - main
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       bump_type:
@@ -45,8 +45,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-detect-changes
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-detect-changes
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     if: github.event_name != 'workflow_dispatch'
     outputs:
       any-code-changed: ${{ steps.changes.outputs.any-code-changed }}
@@ -108,14 +108,15 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-lint
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-lint
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [detect-changes]
     # !cancelled() lets this job evaluate even though detect-changes is skipped
     # for workflow_dispatch while still propagating workflow cancellation.
     if: |
       !cancelled() && (
         github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         needs.detect-changes.outputs.any-code-changed == 'true'
       )
     steps:
@@ -226,14 +227,15 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-validate-docs
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-validate-docs
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [detect-changes]
     # !cancelled() lets this job evaluate even though detect-changes is skipped
     # for workflow_dispatch while still propagating workflow cancellation.
     if: |
       !cancelled() && (
         github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         needs.detect-changes.outputs.docs-changed == 'true'
       )
     steps:
@@ -247,6 +249,35 @@ jobs:
       - name: Check file size limit
         run: python scripts/check_file_size.py
 
+  pre-commit:
+    name: Pre-commit hooks (full tree)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    concurrency:
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-pre-commit
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.15.2'
+
+      - name: Run repository hooks
+        env:
+          PRE_COMMIT_BUDGET_SECONDS: 360
+        run: >- # zizmor: ignore[adhoc-packages]
+          bash scripts/run-with-budget-warning.sh "$PRE_COMMIT_BUDGET_SECONDS" "Run pre-commit hooks"
+          pipx run pre-commit==4.7.0 run --all-files --show-diff-on-failure
+
+  dependency-audit:
+    concurrency:
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-dependency-audit
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
+    uses: ./.github/workflows/dependency-audit.yml # zizmor: ignore[self-repository] (same-commit workflow call supported by actionlint)
+
   # Prove the release credentials can write before any expensive job runs
   # (issues #74 and #77). Principle 16: a non-empty secret proves nothing and
   # a login proves authentication, not authorisation -- so the preflight
@@ -258,8 +289,8 @@ jobs:
   release-preflight:
     name: Release Preflight (credentials)
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-release-preflight
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-release-preflight
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -295,8 +326,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-test
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-test
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [detect-changes]
     env:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
@@ -305,6 +336,7 @@ jobs:
     if: |
       !cancelled() && (
         github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         needs.detect-changes.outputs.any-code-changed == 'true'
       )
     steps:
@@ -377,19 +409,19 @@ jobs:
           fail_ci_if_error: true
 
   # === BUILD PACKAGE ===
-  # Build package after required checks pass for detected code changes or dispatches.
+  # Build after lint and tests on main, on code-changing PRs, and on dispatch.
   build:
     name: Build Package
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-build
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-build
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [detect-changes, lint, test]
-    # Build change-bearing automatic events and all manually dispatched releases.
     if: |
       !cancelled() && (
         github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         needs.detect-changes.outputs.any-code-changed == 'true'
       ) && (
         needs.lint.result == 'success' &&
@@ -464,8 +496,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-changelog
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-changelog
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [detect-changes]
     if: github.event_name == 'pull_request' && needs.detect-changes.outputs.any-code-changed == 'true'
     steps:
@@ -520,8 +552,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-docker-build
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-docker-build
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     needs: [detect-changes]
     if: github.event_name == 'pull_request' && needs.detect-changes.outputs.any-code-changed == 'true'
     steps:
@@ -560,7 +592,8 @@ jobs:
   # Automatic release on push to main (if version changed)
   auto-release:
     name: Auto Release
-    needs: [lint, test, build, release-preflight, validate-docs, changelog, docker-build]
+    needs: [lint, test, build, release-preflight, validate-docs, pre-commit,
+            dependency-audit, changelog, docker-build]
     outputs:
       released: ${{ steps.github_release.outputs.released }}
       version: ${{ steps.github_release.outputs.version }}
@@ -574,8 +607,11 @@ jobs:
       needs.lint.result == 'success' &&
       needs.test.result == 'success' &&
       needs.build.result == 'success' &&
+      needs.validate-docs.result == 'success' &&
+      needs.pre-commit.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled') &&
+      needs.dependency-audit.result == 'success' &&
       needs.release-preflight.result == 'success'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -684,7 +720,8 @@ jobs:
   # Manual release via workflow_dispatch - only after CI passes
   manual-release:
     name: Manual Release
-    needs: [lint, test, build, release-preflight, validate-docs, changelog, docker-build]
+    needs: [lint, test, build, release-preflight, validate-docs, pre-commit,
+            dependency-audit, changelog, docker-build]
     outputs:
       released: ${{ steps.github_release.outputs.released }}
       version: ${{ steps.github_release.outputs.version }}
@@ -701,8 +738,11 @@ jobs:
       needs.lint.result == 'success' &&
       needs.test.result == 'success' &&
       needs.build.result == 'success' &&
+      needs.validate-docs.result == 'success' &&
+      needs.pre-commit.result == 'success' &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled') &&
+      needs.dependency-audit.result == 'success' &&
       needs.release-preflight.result == 'success'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -844,9 +884,10 @@ jobs:
       group: main-writer-${{ github.repository }}-main
       cancel-in-progress: false
       queue: max
-    needs: [auto-release, manual-release, release-preflight]
+    needs: [auto-release, manual-release, release-preflight, dependency-audit]
     if: |
       !cancelled() &&
+      needs.dependency-audit.result == 'success' &&
       needs.release-preflight.result == 'success' && (
         needs.auto-release.outputs.released == 'true' ||
         needs.manual-release.outputs.released == 'true'
@@ -895,8 +936,9 @@ jobs:
       group: main-writer-${{ github.repository }}-main
       cancel-in-progress: false
       queue: max
-    needs: [docker-publish-config, release-preflight]
+    needs: [docker-publish-config, release-preflight, dependency-audit]
     if: |
+      needs.dependency-audit.result == 'success' &&
       needs.release-preflight.result == 'success' &&
       needs.docker-publish-config.outputs.enabled == 'true'
     timeout-minutes: 60
@@ -957,8 +999,9 @@ jobs:
       group: main-writer-${{ github.repository }}-main
       cancel-in-progress: false
       queue: max
-    needs: [docker-publish-config, docker-publish-build, release-preflight]
+    needs: [docker-publish-config, docker-publish-build, release-preflight, dependency-audit]
     if: |
+      needs.dependency-audit.result == 'success' &&
       needs.release-preflight.result == 'success' &&
       needs.docker-publish-build.result == 'success'
     runs-on: ubuntu-26.04
@@ -1014,6 +1057,7 @@ jobs:
     timeout-minutes: 5
     if: always()
     needs: [detect-changes, validate-docs, release-preflight, lint, test, build,
+            dependency-audit, pre-commit,
             changelog, docker-build, auto-release, manual-release,
             docker-publish-config, docker-publish-build, docker-publish]
     steps:
@@ -1024,6 +1068,7 @@ jobs:
       - name: Fail the run when a required job was cancelled or failed
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          REQUIRED_JOBS: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dependency-audit pre-commit lint test build validate-docs' || 'dependency-audit pre-commit' }}
           RUN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}
         run: bash scripts/check-pipeline-status.sh

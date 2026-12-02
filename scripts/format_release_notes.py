@@ -21,10 +21,14 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
+
+if __package__:
+    from .github_cli import run_gh
+else:
+    from github_cli import run_gh
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -39,15 +43,10 @@ from release_naming import (  # noqa: E402
 )
 
 
-def run_gh_command(args: list[str]) -> tuple[bool, str]:
+def run_gh_command(args: list[str], *, read_only: bool = False) -> tuple[bool, str]:
     """Run a gh CLI command and return (success, output)."""
     try:
-        result = subprocess.run(
-            ["gh"] + args,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        result = run_gh(args, mode="read" if read_only else "write")
         if result.returncode != 0:
             return False, result.stderr
         return True, result.stdout
@@ -58,7 +57,8 @@ def run_gh_command(args: list[str]) -> tuple[bool, str]:
 def get_release_body(repository: str, release_id: str) -> tuple[bool, str]:
     """Get the body of a GitHub release."""
     success, output = run_gh_command(
-        ["api", f"repos/{repository}/releases/{release_id}", "--jq", ".body"]
+        ["api", f"repos/{repository}/releases/{release_id}", "--jq", ".body"],
+        read_only=True,
     )
     return success, output.strip() if success else output
 
@@ -74,7 +74,8 @@ def find_pr_for_commit(repository: str, commit_sha: str) -> Optional[str]:
             f"repos/{repository}/commits/{commit_sha}/pulls",
             "--jq",
             ".[0].number",
-        ]
+        ],
+        read_only=True,
     )
 
     if success and output.strip():

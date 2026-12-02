@@ -34,26 +34,11 @@ def test_changelog_check_safely_requires_a_fragment() -> None:
 
 
 def test_release_workflow_separates_check_and_write_concurrency() -> None:
-    """Checks supersede on every ref while release writes share one group."""
+    """Checks and release writes use separate concurrency groups."""
     workflow = read_workflow("release.yml")
     workflow_header = workflow.split("\njobs:\n", maxsplit=1)[0]
 
     assert "\nconcurrency:\n" not in workflow_header
-
-    for job_name in (
-        "detect-changes",
-        "lint",
-        "test",
-        "build",
-        "changelog",
-        "docker-build",
-    ):
-        block = workflow_job_block(workflow, job_name)
-        expected_group = (
-            f"group: check-${{{{ github.workflow }}}}-${{{{ github.ref }}}}-{job_name}"
-        )
-        assert expected_group in block
-        assert "cancel-in-progress: true" in block
 
     write_concurrency = "\n".join(
         (
@@ -117,7 +102,7 @@ def test_pipeline_status_gate_covers_every_other_release_job() -> None:
             assert re.search(rf"(?:^|[\s,[])({re.escape(job_name)})(?=[\s,\]])", gate)
 
 
-def test_pipeline_status_script_handles_all_job_conclusions() -> None:
+def test_pipeline_status_script_handles_all_job_conclusions(tmp_path) -> None:
     """The gate fails failures and only excuses configured supersedes."""
     script = ROOT / "scripts" / "check-pipeline-status.sh"
     text = script.read_text(encoding="utf-8")
@@ -164,12 +149,15 @@ def test_pipeline_status_script_handles_all_job_conclusions() -> None:
     assert failed.returncode == 1
     assert "::error title=Pipeline failed::" in failed.stdout
 
-    # A cancellation is excused only when the run is superseded and the active
-    # workflow gives that specific job a literal cancel-in-progress: true.
+    # A PR synchronize can excuse a superseded cancellation.
+    event = tmp_path / "event.json"
+    event.write_text('{"action": "synchronize"}')
     superseded_ref = run_gate(
         {
             "NEEDS_JSON": needs_json(actionlint="cancelled"),
             "RUN_SHA": "1" * 40,
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_EVENT_PATH": str(event),
             "BRANCH_NAME": "feature",
             "BRANCH_HEAD_SHA": "2" * 40,
             "WORKFLOW_FILE": ".github/workflows/workflows.yml",
@@ -180,8 +168,7 @@ def test_pipeline_status_script_handles_all_job_conclusions() -> None:
         "::warning title=Cancelled jobs in a superseded run::" in superseded_ref.stdout
     )
 
-    # On main a cancellation is an overrun unless this run is provably behind
-    # the branch head. An unprovable supersede fails loud (issue #69).
+    # Main cancellations fail even when there is a newer commit.
     unprovable = run_gate({"NEEDS_JSON": needs_json(auto_release="cancelled")})
     assert unprovable.returncode == 1
     assert "cannot be proven superseded" in unprovable.stdout
@@ -190,6 +177,7 @@ def test_pipeline_status_script_handles_all_job_conclusions() -> None:
         {
             "NEEDS_JSON": needs_json(test="cancelled"),
             "RUN_SHA": "1" * 40,
+            "GITHUB_EVENT_NAME": "push",
             "BRANCH_NAME": "main",
             "BRANCH_HEAD_SHA": "1" * 40,
             "WORKFLOW_FILE": ".github/workflows/workflows.yml",
@@ -202,21 +190,22 @@ def test_pipeline_status_script_handles_all_job_conclusions() -> None:
         {
             "NEEDS_JSON": needs_json(actionlint="cancelled"),
             "RUN_SHA": "1" * 40,
+            "GITHUB_EVENT_NAME": "push",
             "BRANCH_NAME": "main",
             "BRANCH_HEAD_SHA": "2" * 40,
             "WORKFLOW_FILE": ".github/workflows/workflows.yml",
         }
     )
-    assert behind_head.returncode == 0
-    assert "Cancelled jobs in a superseded run" in behind_head.stdout
+    assert behind_head.returncode == 1
+    assert "effective cancel-in-progress is false" in behind_head.stdout
 
 
 def test_release_workflow_uses_expected_pinned_actions() -> None:
     """Release actions keep their identity and required hash or version pins."""
     release_workflow = read_workflow("release.yml")
 
-    assert_action_reference_count(release_workflow, "actions/checkout", 13)
-    assert_action_reference_count(release_workflow, "actions/setup-python", 7)
+    assert_action_reference_count(release_workflow, "actions/checkout", 14)
+    assert_action_reference_count(release_workflow, "actions/setup-python", 8)
     assert release_workflow.count("uses: $/.github/actions/artifact") == 4
     assert release_workflow.count("operation: download") == 2
     assert "uses: actions/download-artifact@" not in release_workflow
@@ -326,14 +315,17 @@ def test_release_workflow_propagates_cancellation() -> None:
         assert "always()" not in condition
 
 
-def test_change_gated_jobs_use_detector_for_pull_requests_and_pushes() -> None:
-    """Automatic events must use the same authoritative detector output."""
+def test_change_gated_jobs_use_detector_for_pull_requests() -> None:
+    """Pull request runtime jobs may skip unchanged code."""
     workflow = read_workflow("release.yml")
 
     for job_name in ("lint", "test", "build"):
         condition = job_condition(workflow, job_name)
         assert "needs.detect-changes.outputs.any-code-changed == 'true'" in condition
-        assert "github.event_name == 'push'" not in condition
+        assert (
+            "(github.event_name == 'push' && github.ref == 'refs/heads/main')"
+            in condition
+        )
         assert "github.event_name == 'workflow_dispatch'" in condition
 
 
@@ -471,7 +463,10 @@ def test_release_workflow_publishes_multi_arch_docker_images() -> None:
     build = workflow_job_block(workflow, "docker-publish-build")
     publish = workflow_job_block(workflow, "docker-publish")
 
-    assert "needs: [auto-release, manual-release, release-preflight]" in config
+    assert (
+        "needs: [auto-release, manual-release, release-preflight, dependency-audit]"
+        in config
+    )
     assert "DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}" in config
     assert "DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}" in config
     assert "DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}" in config

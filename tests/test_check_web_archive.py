@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import subprocess
 import sys
@@ -10,13 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from scripts import check_web_archive as module
+
 SCRIPT_PATH = (
     Path(__file__).resolve().parent.parent / "scripts" / "check_web_archive.py"
 )
-spec = importlib.util.spec_from_file_location("check_web_archive", SCRIPT_PATH)
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)  # type: ignore[union-attr]
 
 
 def test_extract_broken_urls_supports_lychee_markdown_and_deduplicates() -> None:
@@ -50,24 +47,72 @@ def test_check_wayback_machine_returns_available_https_snapshot(monkeypatch) -> 
 
     result = module.check_wayback_machine("https://example.com")
 
-    assert result.available is True
+    assert result.availability is module.Availability.AVAILABLE
     assert result.archive_url.startswith("https://web.archive.org/")
     assert result.timestamp == "20240102030405"
 
 
-def test_check_wayback_machine_treats_api_errors_as_unavailable(monkeypatch) -> None:
-    """A Wayback outage must not incorrectly approve a broken documentation URL."""
+def test_extract_preserves_targets_and_ignores_redirects() -> None:
+    report = """
+## Errors per input
+* [404] <https://example.com/docs.> | Rejected status code: 404
+* [404] <https://example.com/path(part)> | Rejected status code: 404
+## Timeouts per input
+* [TIMEOUT] <https://example.net/time?> | Timeout
+## Redirects per input
+* https://example.com/old --[301]--> https://example.com/new
+"""
+    assert module.extract_broken_urls(report) == [
+        "https://example.com/docs.",
+        "https://example.com/path(part)",
+        "https://example.net/time?",
+    ]
 
-    def fail(_url: str) -> dict[str, object]:
-        raise OSError("temporary outage")
 
-    monkeypatch.setattr(module, "fetch_json", fail)
+@pytest.mark.parametrize(
+    ("payload", "message", "all_archived"),
+    [
+        ({"archived_snapshots": {}}, "No Web Archive fallback", "false"),
+        (TimeoutError("temporary outage"), "lookup inconclusive", "false"),
+        (ValueError("invalid JSON"), "lookup inconclusive", "false"),
+        ({"unexpected": {}}, "lookup inconclusive", "false"),
+        (
+            {
+                "archived_snapshots": {
+                    "closest": {
+                        "available": True,
+                        "url": "https://web.archive.org/example",
+                        "timestamp": "20240102030405",
+                    }
+                }
+            },
+            "Web Archive available",
+            "true",
+        ),
+    ],
+)
+def test_archive_advice_preserves_live_failure(
+    tmp_path, monkeypatch, capsys, payload, message, all_archived
+) -> None:
+    report = tmp_path / "out.md"
+    report.write_text("* [404] <https://example.com/path(part).> | Broken\n")
+    monkeypatch.setenv("LYCHEE_OUTPUT", str(report))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
 
-    result = module.check_wayback_machine("https://example.com")
+    def fetch(url):
+        assert url.endswith("path%28part%29.")
+        if isinstance(payload, Exception):
+            raise payload
+        return payload
 
-    assert result.available is False
-    assert result.archive_url is None
-    assert result.timestamp is None
+    monkeypatch.setattr(module, "fetch_json", fetch)
+    assert module.main() == 1
+    output = capsys.readouterr().out
+    assert message in output
+    assert f"all_archived={all_archived}" in output
+    if "inconclusive" in message:
+        assert "remove the link" not in output
+        assert "No archived version was found" not in output
 
 
 def test_split_recovered_urls_drops_recovered_urls_from_the_archive_lookup() -> None:

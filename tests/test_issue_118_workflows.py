@@ -103,13 +103,23 @@ def test_release_waits_for_all_required_checks(name: str) -> None:
         "build",
         "release-preflight",
         "validate-docs",
+        "pre-commit",
+        "dependency-audit",
         "changelog",
         "docker-build",
     }
     condition = job_condition(workflow, name)
     assert "!contains(needs.*.result, 'failure')" in condition
     assert "!contains(needs.*.result, 'cancelled')" in condition
-    for required in ("lint", "test", "build", "release-preflight"):
+    for required in (
+        "lint",
+        "test",
+        "build",
+        "release-preflight",
+        "dependency-audit",
+        "pre-commit",
+        "validate-docs",
+    ):
         assert f"needs.{required}.result == 'success'" in condition
 
 
@@ -148,6 +158,8 @@ def test_standalone_shellcheck_is_pinned_and_required() -> None:
 
 @pytest.mark.parametrize("path", sorted(WORKFLOWS.glob("*.yml")))
 def test_cancellation_gate_uses_the_base_repository_pr_head_ref(path) -> None:
+    if path.name == "dependency-audit.yml":
+        return  # Both callers monitor the reusable job.
     gate = workflow_job_block(path.read_text(), "pipeline-status")
     assert "RUN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}" in gate
     assert "HEAD_REF:" in gate

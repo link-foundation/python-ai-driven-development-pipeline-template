@@ -29,6 +29,10 @@ for attempt in 1 2 3; do
   if [ "$attempt" -lt 3 ]; then
     echo "Dependency graph probe returned no definite answer (attempt $attempt/3); retrying."
     sleep "$retry_seconds"
+    # Double the final delay while accepting the original sleep duration syntax.
+    if [ "$attempt" -eq 2 ]; then
+      sleep "$retry_seconds"
+    fi
   fi
 done
 

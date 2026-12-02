@@ -12,6 +12,11 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
+if __package__:
+    from .github_cli import run_gh
+else:
+    from github_cli import run_gh
+
 
 def read_pins(workflow: str) -> tuple[str, str]:
     """Read the one action ref and exact shared CLI version from a workflow."""
@@ -27,9 +32,8 @@ def read_pins(workflow: str) -> tuple[str, str]:
 
 def gh_json(endpoint: str) -> dict:
     """Read upstream metadata without executing any upstream code."""
-    result = subprocess.run(
-        ["gh", "api", endpoint], capture_output=True, text=True, check=True
-    )
+    result = run_gh(["api", endpoint], mode="read")
+    result.check_returncode()
     return json.loads(result.stdout)
 
 

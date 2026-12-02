@@ -50,9 +50,9 @@ def test_final_failure_prevents_releasing_gate(tmp_path: Path) -> None:
     import threading
     from http.server import ThreadingHTTPServer
 
-    from tests.test_recheck_broken_links import _head_handler
+    from tests.test_recheck_broken_links import _get_handler
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _head_handler({}))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _get_handler({}))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -136,18 +136,20 @@ def test_api_fallback_only_recovers_success(monkeypatch, api_status, token) -> N
     monkeypatch.setenv("GITHUB_TOKEN", token)
     page = "https://github.com/o/r/blob/main/a.py"
 
-    def head(request, timeout):
-        assert request.method == "HEAD"
-        assert request.get_header("Authorization") is None
-        raise urllib.error.HTTPError(page, 503, "Unavailable", {}, None)
-
-    monkeypatch.setattr(module.urllib.request, "urlopen", head)
     opener = MagicMock()
-    opener.open.return_value.__enter__.return_value.status = api_status
+    api_response = MagicMock()
+    api_response.__enter__.return_value.status = api_status
+    opener.open.side_effect = [
+        urllib.error.HTTPError(page, 503, "Unavailable", {}, None),
+        api_response,
+    ]
     monkeypatch.setattr(module.urllib.request, "build_opener", lambda *_: opener)
     assert module.default_fetch(page, "test-agent") == (
         200 if api_status == 200 else 503
     )
+    page_request = opener.open.call_args_list[0].args[0]
+    assert page_request.method == "GET"
+    assert page_request.get_header("Authorization") is None
     request = opener.open.call_args.args[0]
     assert request.method == "GET"
     assert request.full_url == "https://api.github.com/repos/o/r/contents/a.py?ref=main"
@@ -167,13 +169,11 @@ def test_no_api_for_final_status_or_other_host(monkeypatch, url, status) -> None
 
     response = MagicMock()
     response.__enter__.return_value.status = status
-    monkeypatch.setattr(
-        module.urllib.request, "urlopen", lambda *_args, **_kw: response
-    )
     opener = MagicMock()
-    monkeypatch.setattr(module.urllib.request, "build_opener", opener)
+    opener.open.return_value = response
+    monkeypatch.setattr(module.urllib.request, "build_opener", lambda *_: opener)
     assert module.default_fetch(url, "lychee") == status
-    opener.assert_not_called()
+    assert opener.open.call_count == 1
 
 
 def test_api_redirect_is_not_followed() -> None:
@@ -280,11 +280,8 @@ def test_api_failure_retains_original_transient_status(monkeypatch, error) -> No
 
     response = MagicMock()
     response.__enter__.return_value.status = 503
-    monkeypatch.setattr(
-        module.urllib.request, "urlopen", lambda *_args, **_kw: response
-    )
     opener = MagicMock()
-    opener.open.side_effect = error
+    opener.open.side_effect = [response, error]
     monkeypatch.setattr(module.urllib.request, "build_opener", lambda *_: opener)
     assert module.default_fetch("https://github.com/o/r/blob/main/a", "lychee") == 503
 

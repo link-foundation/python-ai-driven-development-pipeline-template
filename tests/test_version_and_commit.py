@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -11,15 +10,12 @@ from pathlib import Path
 
 import pytest
 
+from scripts import version_and_commit as module
 from scripts.create_github_release import extract_changelog_entry
 
 SCRIPT_PATH = (
     Path(__file__).resolve().parent.parent / "scripts" / "version_and_commit.py"
 )
-spec = importlib.util.spec_from_file_location("version_and_commit", SCRIPT_PATH)
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)  # type: ignore[union-attr]
 
 
 def mock_push_attestation(monkeypatch):
@@ -79,8 +75,9 @@ def test_manual_release_writes_changelog_for_numeric_version(
         ["git", "init", "--bare", "--initial-branch=main", str(remote)], check=True
     )
     subprocess.run(["git", "clone", str(remote), str(repo)], check=True)
+    (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
     (repo / "scripts").mkdir()
-    for name in ("version_and_commit.py", "bump_version.py"):
+    for name in ("version_and_commit.py", "bump_version.py", "github_cli.py"):
         shutil.copy2(source_root / "scripts" / name, repo / "scripts" / name)
     (repo / "pyproject.toml").write_text(
         """\

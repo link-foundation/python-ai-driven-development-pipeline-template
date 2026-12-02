@@ -23,30 +23,34 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
+
+if __package__:
+    from .lychee_report import failure_entry, failure_lines
+else:
+    from lychee_report import failure_entry, failure_lines
 
 BUDGET_SECONDS_DEFAULT = 240
 INITIAL_WAIT_MS_DEFAULT = 2000
 REQUEST_TIMEOUT_SECONDS = 30
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+MAX_REDIRECTS = 10
 # lychee's documented default --accept list and --user-agent; used when the
 # workflow does not set the flags. tests/test_recheck_broken_links.py reads
 # this file and the workflow together, so the two cannot drift apart.
 ACCEPT_DEFAULT = "100..=103,200..=299"
 USER_AGENT_DEFAULT = "lychee"
 WORKFLOW_PATH = Path(".github/workflows/links.yml")
-
-ENTRY_PATTERN = re.compile(
-    r"^\s*(?:\*|-)\s+\[([^\]]+)\]\s+<?([^\s>|)]+)>?"
-    r"(?:\s+\(at [^)]*\))?\s*\|?\s*(.*)$",
-    re.MULTILINE,
-)
 
 
 @dataclass(frozen=True)
@@ -62,7 +66,9 @@ class LycheeFailure:
     @property
     def retryable(self) -> bool:
         """Transport errors and 429/5xx answers can be retried."""
-        return not self.answered or is_transient_status(self.status)
+        return "#" not in self.url and (
+            not self.answered or is_transient_status(self.status)
+        )
 
 
 @dataclass(frozen=True)
@@ -85,10 +91,10 @@ class RecheckResult:
 def parse_lychee_failures(content: str) -> list[LycheeFailure]:
     """Parse status-coded and transport errors, including cached failures."""
     failures: list[LycheeFailure] = []
-    for match in ENTRY_PATTERN.finditer(content):
-        marker = match.group(1).strip()
-        url = match.group(2).strip().rstrip(".,;!?")
-        detail = match.group(3).strip()
+    for line in failure_lines(content):
+        if (entry := failure_entry(line)) is None:
+            continue
+        marker, url, detail = entry
         if not url:
             continue
         answered = bool(re.fullmatch(r"\d{3}", marker)) or bool(
@@ -178,41 +184,84 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def request_timed_out(_signal, _frame) -> None:
+    """Stop a slow response even when individual socket reads keep succeeding."""
+    msg = "Link re-check exceeded its request deadline"
+    raise TimeoutError(msg)
+
+
+@contextmanager
+def request_deadline(timeout: float) -> Iterator[None]:
+    """Enforce a wall-clock deadline on the POSIX CLI's main thread."""
+    if (
+        not hasattr(signal, "setitimer")
+        or threading.current_thread() is not threading.main_thread()
+        or signal.getitimer(signal.ITIMER_REAL)[0] > 0
+    ):
+        yield
+        return
+    original = signal.signal(signal.SIGALRM, request_timed_out)
+    signal.setitimer(signal.ITIMER_REAL, timeout)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, original)
+
+
+def fetch_headers(
+    opener: urllib.request.OpenerDirector,
+    request: urllib.request.Request,
+    deadline: float,
+) -> tuple[int, str | None]:
+    """Get status and Location without consuming any response body."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        msg = "Link re-check exceeded its request deadline"
+        raise TimeoutError(msg)
+    try:
+        with opener.open(request, timeout=remaining) as response:
+            return response.status, response.headers.get("Location")
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, error.headers.get("Location")
+
+
 def default_fetch(
     url: str, user_agent: str, timeout: float = REQUEST_TIMEOUT_SECONDS
 ) -> int:
-    """HEAD a URL, using the Contents API when a GitHub page is throttled."""
+    """GET response headers, using the Contents API for throttled GitHub pages."""
     deadline = time.monotonic() + timeout
-    request = urllib.request.Request(
-        url, method="HEAD", headers={"User-Agent": user_agent}
-    )
-    try:
-        with urllib.request.urlopen(  # noqa: S310 - URL comes from the lychee report
-            request, timeout=timeout
-        ) as response:
-            status = response.status
-    except urllib.error.HTTPError as error:
-        status = error.code
-        error.close()
-    api_url = github_contents_api_url(url) if is_transient_status(status) else None
-    remaining = deadline - time.monotonic()
-    if api_url and remaining > 0:
-        headers = {"User-Agent": user_agent, "Accept": "application/vnd.github+json"}
-        token = os.environ.get("GITHUB_TOKEN")
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        api_request = urllib.request.Request(api_url, method="GET", headers=headers)
-        try:
-            with urllib.request.build_opener(NoRedirect()).open(
-                api_request, timeout=remaining
-            ) as response:
-                if response.status == 200:
+    opener = urllib.request.build_opener(NoRedirect())
+    headers = {"User-Agent": user_agent}
+    with request_deadline(timeout):
+        current = url
+        for redirects in range(MAX_REDIRECTS + 1):
+            request = urllib.request.Request(current, method="GET", headers=headers)
+            status, location = fetch_headers(opener, request, deadline)
+            if (
+                status not in REDIRECT_STATUSES
+                or not location
+                or redirects == MAX_REDIRECTS
+            ):
+                break
+            current = urllib.parse.urljoin(current, location)
+            if urllib.parse.urlsplit(current).scheme not in {"http", "https"}:
+                return status
+
+        api_url = github_contents_api_url(url) if is_transient_status(status) else None
+        if api_url:
+            headers["Accept"] = "application/vnd.github+json"
+            if token := os.environ.get("GITHUB_TOKEN"):
+                headers["Authorization"] = f"Bearer {token}"
+            api_request = urllib.request.Request(api_url, method="GET", headers=headers)
+            try:
+                api_status, _ = fetch_headers(opener, api_request, deadline)
+                if api_status == 200:
                     return 200
-        except urllib.error.HTTPError as error:
-            error.close()
-        except OSError, ValueError:
-            pass  # A failed fallback never proves the original URL healthy.
-    return status
+            except OSError, ValueError:
+                pass  # A failed fallback never proves the original URL healthy.
+        return status
 
 
 def recheck_unanswered(

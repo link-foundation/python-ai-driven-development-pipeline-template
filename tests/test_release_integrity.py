@@ -213,22 +213,17 @@ def test_main_dispatches_fresh_ci_with_original_inputs(
         "sys.argv",
         ["version_and_commit.py", "--bump-type", "minor", "--description", description],
     )
-    original_run = release.run_command
     dispatches = []
 
-    def run(cmd, *args, **kwargs):
-        if cmd[0] != "gh":
-            return original_run(cmd, *args, **kwargs)
-        dispatches.append(cmd)
-        if not dispatch_ok:
-            raise SystemExit(1)
-        return subprocess.CompletedProcess(cmd, 0)
+    def run_gh(args, *, mode):
+        assert mode == "dispatch"
+        dispatches.append(args)
+        return subprocess.CompletedProcess(args, 0 if dispatch_ok else 1)
 
-    monkeypatch.setattr(release, "run_command", run)
+    monkeypatch.setattr(release, "run_gh", run_gh)
     assert release.main() == (0 if dispatch_ok else 1)
     assert dispatches == [
         [
-            "gh",
             "workflow",
             "run",
             "release.yml",

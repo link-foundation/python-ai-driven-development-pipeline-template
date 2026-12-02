@@ -12,7 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check-dependency-graph.sh"
 
 
-def run_probe(tmp_path: Path, responses: list[str], event: str = "pull_request"):
+def run_probe(
+    tmp_path: Path,
+    responses: list[str],
+    event: str = "pull_request",
+    *,
+    retry_seconds: str = "0",
+):
     """Each fake gh invocation consumes one response; success is the word OK."""
     fake = tmp_path / "gh"
     fake.write_text("""#!/usr/bin/env python3
@@ -48,7 +54,7 @@ sys.exit(1)
             "GITHUB_REPOSITORY": "owner/repo",
             "GITHUB_SHA": "a" * 40,
             "GITHUB_OUTPUT": str(output),
-            "DEPENDENCY_GRAPH_RETRY_SECONDS": "0",
+            "DEPENDENCY_GRAPH_RETRY_SECONDS": retry_seconds,
         },
     )
     return (
@@ -107,7 +113,7 @@ def test_transient_errors_are_retried_and_never_called_disabled(
 
 def test_retry_can_recover(tmp_path) -> None:
     result, output, remaining = run_probe(
-        tmp_path, ["gh: Bad Gateway (HTTP 502)", "OK"]
+        tmp_path, ["gh: Bad Gateway (HTTP 502)"] * 2 + ["OK"], retry_seconds="0.01"
     )
     assert result.returncode == 0
     assert "enabled=true" in output

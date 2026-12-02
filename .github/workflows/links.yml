@@ -11,11 +11,12 @@ on:
       - 'lychee.toml'
       - '.lycheeignore'
       - 'scripts/check_web_archive.py'
+      - 'scripts/lychee_report.py'
       - 'scripts/recheck_broken_links.py'
       - 'scripts/install-lychee.sh'
       - 'scripts/check-links.sh'
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '**.md'
       - '**.html'
@@ -23,6 +24,7 @@ on:
       - 'lychee.toml'
       - '.lycheeignore'
       - 'scripts/check_web_archive.py'
+      - 'scripts/lychee_report.py'
       - 'scripts/recheck_broken_links.py'
       - 'scripts/install-lychee.sh'
       - 'scripts/check-links.sh'
@@ -47,8 +49,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-link-checker
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-link-checker
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     permissions:
       contents: read
     steps:
@@ -120,6 +122,7 @@ jobs:
         if: >-
           steps.lychee.outputs.exit_code != 0 &&
           steps.recheck.outputs.all_recovered != 'true'
+        continue-on-error: true
         id: webarchive
         run: python scripts/check_web_archive.py
         env:
@@ -143,7 +146,7 @@ jobs:
           echo "How to fix:"
           echo "  1. Review the 'Check links with lychee' step above for the broken links."
           echo "  2. Replace links with suggested archive.org URLs when available."
-          echo "  3. Otherwise find an updated URL, remove the link, or add a known false positive to .lycheeignore."
+          echo "  3. If the archive lookup was inconclusive, try it again when the service is available."
           echo ""
           echo "Report location: lychee/out.md."
           exit 1

@@ -12,6 +12,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+if __package__:
+    from .github_cli import run_gh
+else:
+    from github_cli import run_gh
+
 REBASE_BANNER = "Dependabot is rebasing this PR"
 
 
@@ -55,18 +60,16 @@ def list_pulls(repository: str) -> list[dict]:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         msg = "Set GITHUB_REPOSITORY or --repo to owner/repository"
         raise ValueError(msg)
-    result = subprocess.run(
+    result = run_gh(
         [
-            "gh",
             "api",
             "--paginate",
             "--slurp",
             f"repos/{repository}/pulls?state=open&per_page=100",
         ],
-        check=True,
-        capture_output=True,
-        text=True,
+        mode="read",
     )
+    result.check_returncode()
     pages = json.loads(result.stdout)
     if (
         not isinstance(pages, list)
