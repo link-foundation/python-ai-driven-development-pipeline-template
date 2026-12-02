@@ -16,7 +16,7 @@ on:
       - 'scripts/install-lychee.sh'
       - 'scripts/check-links.sh'
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '**.md'
       - '**.html'
@@ -49,8 +49,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-link-checker
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-link-checker
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     permissions:
       contents: read
     steps:

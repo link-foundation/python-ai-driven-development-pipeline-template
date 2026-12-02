@@ -16,8 +16,9 @@ on:
       - 'scripts/**.cjs'
       - 'tests/*.test.mjs'
       - 'scripts/check_zizmor_compatibility.py'
+      - 'scripts/github_cli.py'
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/**'
       - '**.sh'
@@ -27,6 +28,7 @@ on:
       - 'scripts/**.cjs'
       - 'tests/*.test.mjs'
       - 'scripts/check_zizmor_compatibility.py'
+      - 'scripts/github_cli.py'
   workflow_dispatch:
 
 permissions:
@@ -44,8 +46,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-actionlint
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-actionlint
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     permissions:
       contents: read
     steps:
@@ -89,8 +91,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-zizmor
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-zizmor
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     permissions:
       contents: read
     steps:
@@ -144,8 +146,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-shellcheck
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-shellcheck
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -166,8 +168,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-artifacts
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-artifacts
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:

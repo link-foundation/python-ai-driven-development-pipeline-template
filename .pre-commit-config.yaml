@@ -14,7 +14,10 @@ repos:
         exclude: ^(dev/log/|\.github/actions/artifact/dist/.*\.mjs$)
       - id: check-yaml
       - id: check-added-large-files
-        exclude: ^\.github/actions/artifact/dist/.*\.mjs$
+        # CI has no staged files. Check tracked files and preserve archived
+        # command output and generated bundles.
+        args: [--enforce-all]
+        exclude: ^(dev/log/|\.github/actions/artifact/dist/.*\.mjs$)
       - id: check-merge-conflict
       - id: check-toml
       - id: debug-statements

@@ -56,7 +56,11 @@ def test_security_workflow_scans_code_actions_and_dependencies() -> None:
     workflow = read_workflow("security.yml")
     codeql_job = workflow_job_block(workflow, "codeql")
     dependency_job = workflow_job_block(workflow, "dependency-review")
-    audit_job = workflow_job_block(workflow, "dependency-audit")
+    audit_call = workflow_job_block(workflow, "dependency-audit")
+    assert "uses: ./.github/workflows/dependency-audit.yml" in audit_call
+    audit_job = workflow_job_block(
+        read_workflow("dependency-audit.yml"), "python-audit"
+    )
 
     assert "branches: [main]" in workflow
     assert "pull_request:" in workflow
@@ -71,7 +75,6 @@ def test_security_workflow_scans_code_actions_and_dependencies() -> None:
     assert_action_reference_count(codeql_job, "github/codeql-action/init", 1)
     assert_action_reference_count(codeql_job, "github/codeql-action/autobuild", 1)
     assert_action_reference_count(codeql_job, "github/codeql-action/analyze", 1)
-    assert "cancel-in-progress: true" in codeql_job
 
     assert "if: github.event_name == 'pull_request'" in dependency_job
     assert "timeout-minutes: 10" in dependency_job
@@ -124,7 +127,6 @@ def test_links_workflow_fails_for_every_broken_live_link() -> None:
     assert "scripts/check_web_archive.py" in workflow
     assert "permissions:\n  contents: read" in workflow
     assert "timeout-minutes: 10" in link_job
-    assert "cancel-in-progress: true" in link_job
     assert_action_reference_count(link_job, "actions/checkout", 1)
     assert "bash scripts/check-links.sh" in lychee_step
     assert "--exclude-path docs/case-studies" in lychee_step
@@ -154,6 +156,8 @@ def test_links_workflow_fails_for_every_broken_live_link() -> None:
 def test_every_workflow_has_a_terminal_status_gate() -> None:
     """A timeout outside release.yml must not vanish into a grey run (issue #69)."""
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        if path.name == "dependency-audit.yml":
+            continue  # Both callers include the reusable job in their status gate.
         workflow = path.read_text(encoding="utf-8")
         jobs_section = workflow.split("\njobs:\n", maxsplit=1)[1]
         job_names = re.findall(r"^  ([A-Za-z0-9_-]+):$", jobs_section, re.MULTILINE)
@@ -243,6 +247,8 @@ def test_every_workflow_job_declares_a_timeout() -> None:
         workflow = path.read_text(encoding="utf-8")
         for job_name in workflow_job_names(workflow):
             block = workflow_job_block(workflow, job_name)
+            if "uses: ./.github/workflows/dependency-audit.yml" in block:
+                continue  # The called jobs declare their own timeouts.
             assert job_timeout_minutes(block) is not None, (
                 f"{path.name}: job `{job_name}` declares no timeout-minutes, so it "
                 "inherits the 360-minute default and concludes `cancelled`"
@@ -448,7 +454,7 @@ def test_every_checkout_declares_credential_persistence() -> None:
             if "persist-credentials: true" in step:
                 persisting.append(f"{path.name}:{index + 1}")
 
-    assert checkouts == 29, f"expected 29 checkouts, found {checkouts}"
+    assert checkouts == 32, f"expected 32 checkouts, found {checkouts}"
     # Only the job that pushes the version bump commit needs the token wired
     # into the remote; every other checkout only reads the tree.
     assert len(persisting) == 1, (

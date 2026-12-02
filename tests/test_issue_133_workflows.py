@@ -141,14 +141,14 @@ def test_link_cache_key_is_scoped_to_the_utc_day() -> None:
 
 def test_security_workflow_audits_npm_lockfiles_and_gates_on_it() -> None:
     workflow = read_workflow("security.yml")
-    job = workflow_job_block(workflow, "npm-audit")
+    job = workflow_job_block(read_workflow("dependency-audit.yml"), "npm-audit")
     assert "timeout-minutes: 10" in job
     assert "persist-credentials: false" in job
     assert_action_reference_count(job, "actions/setup-node", 1)
     step = workflow_step_block(job, "Audit every committed package-lock.json")
     assert "NPM_AUDIT_LEVEL: moderate" in step
     assert "bash scripts/audit-npm-locks.sh" in step
-    assert "- npm-audit" in workflow_job_block(workflow, "pipeline-status")
+    assert "- dependency-audit" in workflow_job_block(workflow, "pipeline-status")
 
 
 def test_npm_audit_covers_every_tracked_lockfile() -> None:

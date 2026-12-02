@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: '0 6 * * 1'
 
@@ -17,73 +18,10 @@ env:
 
 jobs:
   dependency-audit:
-    name: Audit Resolved Python Dependencies
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-dependency-audit
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Python
-        uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.15.2'
-
-      - name: Audit pyproject.toml and docs/requirements.txt
-        env:
-          INSTALL_BUDGET_SECONDS: 300
-        run: |
-          bash scripts/run-with-budget-warning.sh "$INSTALL_BUDGET_SECONDS" \
-            "Install Python dependencies" bash scripts/install-python-dependencies.sh
-          .venv/bin/python scripts/audit_dependencies.py
-
-  # The Python audit above cannot see npm. The artifact action bundles its
-  # package-lock.json into the dist/ code that every artifact transfer runs,
-  # so each committed npm lockfile is audited on every run, scheduled ones
-  # included (issue #132).
-  npm-audit:
-    name: Audit npm Lockfiles
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-npm-audit
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7.1.0
-        with:
-          node-version: '26.13.1'
-
-      - name: Install pinned npm
-        # npm's CLI dependencies are bundled in this exact bootstrap release.
-        env:
-          NPM_INSTALL_BUDGET_SECONDS: 120
-        run: bash scripts/run-with-budget-warning.sh "$NPM_INSTALL_BUDGET_SECONDS" "Install pinned npm" npm install --global npm@12.2.2 # zizmor: ignore[adhoc-packages]
-
-      - name: Audit every committed package-lock.json
-        env:
-          NPM_AUDIT_LEVEL: moderate
-          NPM_AUDIT_BUDGET_SECONDS: 90
-        run: |
-          bash scripts/run-with-budget-warning.sh "$NPM_AUDIT_BUDGET_SECONDS" \
-            "Audit npm lockfiles" bash scripts/audit-npm-locks.sh
-
-      - name: Check live npm deprecations
-        env:
-          DEPRECATED_FAIL: ${{ github.event_name == 'schedule' }}
-          NPM_DEPRECATION_BUDGET_SECONDS: 180
-        run: |
-          node --test tests/check-deprecated-packages.test.mjs
-          bash scripts/run-with-budget-warning.sh "$NPM_DEPRECATION_BUDGET_SECONDS" \
-            "Check live npm deprecations" node scripts/check-deprecated-packages.mjs
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-dependency-audit
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
+    uses: ./.github/workflows/dependency-audit.yml # zizmor: ignore[self-repository] (same-commit workflow call supported by actionlint)
 
   codeql:
     name: CodeQL (${{ matrix.language }})
@@ -93,9 +31,11 @@ jobs:
     # the full source, retaining every default query and both languages.
     env:
       CODEQL_ACTION_DIFF_INFORMED_QUERIES: 'false'
+      LGTM_PYTHON_SETUP_VERSION: '3'
+      CODEQL_EXTRACTOR_PYTHON_OPTION_PYTHON_EXECUTABLE_NAME: python3
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-codeql-${{ matrix.language }}
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-codeql-${{ matrix.language }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     permissions:
       contents: read
       security-events: write
@@ -108,11 +48,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # Ubuntu's system Python builds _json in, so CodeQL cannot use it to
+      # locate shared standard-library modules.
+      - name: Set up Python for CodeQL
+        if: matrix.language == 'python'
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.14.10'
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4.39.3
         with:
           languages: ${{ matrix.language }}
           config-file: ./.github/codeql/codeql-config.yml
+          # Pushes populate the immutable cache for their SHA.
+          trap-caching: ${{ github.event_name != 'schedule' }}
 
       - name: Autobuild
         uses: github/codeql-action/autobuild@v4.39.3
@@ -136,8 +86,8 @@ jobs:
   dependency-review:
     name: Dependency Review
     concurrency:
-      group: check-${{ github.workflow }}-${{ github.ref }}-dependency-review
-      cancel-in-progress: true
+      group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-dependency-review
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -171,7 +121,6 @@ jobs:
     name: Pipeline Status
     needs:
       - dependency-audit
-      - npm-audit
       - codeql
       - dependency-review
     if: always()

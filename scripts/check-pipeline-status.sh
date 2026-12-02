@@ -25,11 +25,18 @@ import os
 
 needs = json.loads(os.environ["NEEDS_JSON"])
 selection = os.environ["SELECTION"]
+required = set(os.environ.get("REQUIRED_JOBS", "").split())
 for name, details in needs.items():
     result = (details or {}).get("result", "unknown")
     if selection == "cancelled" and result == "cancelled":
         print(name)
-    elif selection == "failed" and result not in {"success", "skipped", "cancelled"}:
+    elif selection == "failed":
+        if result not in {"success", "skipped", "cancelled"} or (
+            name in required and result == "skipped"
+        ):
+            print(name)
+if selection == "failed":
+    for name in sorted(required.difference(needs)):
         print(name)
 PY
 }

@@ -8,15 +8,27 @@ if [[ -z "${WORKFLOW_FILE:-}" ]]; then
 fi
 
 python3 - "$WORKFLOW_FILE" "$@" <<'PY'
+import json
 import os
 import re
 import sys
 from pathlib import Path
 from typing import Optional
 
+PR_SYNC_POLICY = "${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}"
+event_name = os.environ.get("GITHUB_EVENT_NAME")
+event_action = None
+if event_name == "pull_request" and (event_path := os.environ.get("GITHUB_EVENT_PATH")):
+    try:
+        event_action = json.loads(Path(event_path).read_text()).get("action")
+    except (OSError, ValueError, AttributeError):
+        pass
+
 
 def normalize(value: str) -> str:
     value = value.split("#", 1)[0].strip().strip("'\"").lower()
+    if value == PR_SYNC_POLICY:
+        return "true" if event_action == "synchronize" else "false"
     if "${{" in value:
         return "unknown"
     if value in {"true", "false"}:
