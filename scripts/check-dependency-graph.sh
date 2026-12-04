@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Probe the same API as dependency-review-action. A disabled repository setting
 # is advisory on PRs, but main/scheduled runs require an administrator to fix it.
-# Only a plain 403 proves disabled: retry rate limits, server/network errors,
-# and missing comparison refs. Set DEPENDENCY_GRAPH_DEBUG=1 for response tracing.
+# A comparison must return an array. A 403 must explicitly say the graph is
+# disabled to justify skipping review. Set DEPENDENCY_GRAPH_DEBUG=1 for tracing.
 set -euo pipefail
 
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
@@ -10,19 +10,24 @@ base="${GITHUB_BASE_SHA:-${GITHUB_SHA:?GITHUB_SHA is required}}"
 head="${GITHUB_HEAD_SHA:-$GITHUB_SHA}"
 retry_seconds="${DEPENDENCY_GRAPH_RETRY_SECONDS:-10}"
 state=unknown
+disabled_reply='^gh: (the )?dependency graph (is disabled|has been disabled|is not enabled)( (for|on) (this|the) repository)?[.!]? \(HTTP 403\)$'
+diagnostic_file="$(mktemp)"
+trap 'rm -f -- "$diagnostic_file"' EXIT
 
 for attempt in 1 2 3; do
   status=0
-  response="$(gh api "repos/$repo/dependency-graph/compare/$base...$head" 2>&1)" || status=$?
+  # gh can print an error body without a newline before its stderr diagnostic.
+  response="$(gh api "repos/$repo/dependency-graph/compare/$base...$head" 2>"$diagnostic_file")" || status=$?
   if [ "${DEPENDENCY_GRAPH_DEBUG:-0}" = 1 ]; then
-    printf '[dependency-graph] attempt %s: exit %s, response: %.500s\n' "$attempt" "$status" "$response"
+    printf '[dependency-graph] attempt %s: exit %s, response: %.500s, diagnostic: %.500s\n' \
+      "$attempt" "$status" "$response" "$(<"$diagnostic_file")"
   fi
-  if [ "$status" = 0 ]; then
+  if [ "$status" = 0 ] &&
+    jq -es 'length == 1 and (.[0] | type == "array")' <<<"$response" >/dev/null 2>&1; then
     state=enabled
     break
   fi
-  if ! printf '%s' "$response" | grep -qi 'rate.limit' &&
-    printf '%s' "$response" | grep -q '(HTTP 403)'; then
+  if [ "$status" != 0 ] && grep -Eiq "$disabled_reply" "$diagnostic_file"; then
     state=disabled
     break
   fi
@@ -49,12 +54,12 @@ if [ "$state" = enabled ]; then
 fi
 if [ "$state" = disabled ]; then
   message="Dependency graph is disabled for $repo, so dependency review cannot run. A repository admin must enable it: https://github.com/$repo/settings/security_analysis -> Dependency graph -> Enable."
+  if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
+    echo "::warning::$message Skipping dependency review for this pull request."
+    exit 0
+  fi
 else
-  message="Dependency graph status is unknown for $repo after 3 attempts. Re-run the job; set DEPENDENCY_GRAPH_DEBUG=1 to inspect API responses."
+  message="Dependency graph status is unknown for $repo after 3 attempts. Check that the workflow token has repository contents access and re-run the job. Set DEPENDENCY_GRAPH_DEBUG=1 to inspect API responses."
 fi
-if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
-  echo "::warning::$message Skipping dependency review for this pull request."
-else
-  echo "::error::$message"
-  exit 1
-fi
+echo "::error::$message"
+exit 1

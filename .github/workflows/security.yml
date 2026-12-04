@@ -61,8 +61,8 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           config-file: ./.github/codeql/codeql-config.yml
-          # Pushes populate the immutable cache for their SHA.
-          trap-caching: ${{ github.event_name != 'schedule' }}
+          # Reruns can analyze a SHA whose immutable TRAP cache is already owned.
+          trap-caching: false
 
       - name: Autobuild
         uses: github/codeql-action/autobuild@v4.39.3
@@ -77,7 +77,7 @@ jobs:
 
       - name: Preserve CodeQL reports
         if: always()
-        uses: $/.github/actions/artifact
+        uses: ./.github/actions/artifact # zizmor: ignore[self-repository] (workspace path after checkout)
         with:
           name: codeql-${{ matrix.language }}
           path: codeql-results
