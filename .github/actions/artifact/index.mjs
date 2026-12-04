@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { findFiles, packagePages } from './files.mjs';
-import { withRetry, uploadWithRetry, downloadWithRetry } from './transport.mjs';
+import { uploadWithRetry, discoverArtifactsWithRetry, downloadWithRetry } from './transport.mjs';
 
 async function main() {
   const client = new DefaultArtifactClient();
@@ -29,13 +29,7 @@ async function main() {
   } else if (mode === 'download') {
     const pattern = core.getInput('pattern');
     const merge = core.getBooleanInput('merge-multiple');
-    const artifacts = name
-      ? [(await withRetry(() => client.getArtifact(name))).artifact]
-      : (await withRetry(() => client.listArtifacts({ latest: true }))).artifacts.filter(a => {
-        const expression = (pattern || '*').split('*').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-        return new RegExp(`^${expression}$`).test(a.name);
-      });
-    if (!artifacts.length) throw new Error('No matching artifacts found');
+    const artifacts = await discoverArtifactsWithRetry(client, name, pattern);
     for (const artifact of artifacts) {
       if (path.basename(artifact.name) !== artifact.name || ['.', '..'].includes(artifact.name)) throw new Error('Unsafe artifact name');
       await downloadWithRetry(client, artifact, name || merge ? destination : path.join(destination, artifact.name), {

@@ -48,3 +48,11 @@ The baseline had 37 failures and 200 passes. The failing tests identified the
 ignored bootstrap flag, classifier false negatives, enabled caching for a
 repeated default-branch push, the reported upload reference, and false
 successful dependency graph probes.
+
+## Inherited Actions failures
+
+The [default-branch artifact round trip](https://github.com/link-foundation/python-ai-driven-development-pipeline-template/actions/runs/46993768496/job/143867491761) logged successful finalization of artifact `15667225944`, then failed to find that ID roughly 0.3 seconds later. The same service behavior has been reported for named, pattern, and ID lookups. The shared action now allows its existing three attempts for temporary misses during discovery and download. A separate readiness check can pass before the download lookup fails, and switching to the REST endpoint introduces new permissions and can still fail when fetching the ZIP. [Upstream artifact report](https://github.com/actions/download-artifact/issues/505) · [Upstream retry proposal](https://github.com/actions/download-artifact/pull/506)
+
+Run `node --throw-deprecation --test tests/artifact.test.mjs tests/deploy-pages.test.mjs` after installing the artifact action's locked npm dependencies. The added cases cover a delayed exact-name match, a delayed pattern match, a temporarily unavailable known ID, permanent absence, and immediate access refusal. The existing transport tests cover digest verification, archive extraction, and upload refusal.
+
+The [default-branch release preflight](https://github.com/link-foundation/python-ai-driven-development-pipeline-template/actions/runs/46993768755/job/143867491381) also reported PyPI `422 invalid-publisher`. Its error lists the trusted publisher configuration required from a PyPI maintainer. On PRs, the existing report mode warns on credential refusal while allowing validation to proceed.
