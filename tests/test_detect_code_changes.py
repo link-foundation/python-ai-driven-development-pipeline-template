@@ -68,6 +68,9 @@ def test_markdown_changes_activate_the_docs_gate(event_name: str) -> None:
         ".github/actions/deploy-pages/deploy.mjs",
         "scripts/helper.js",
         "scripts/helper.cjs",
+        "uv.lock",
+        "Dockerfile",
+        "requirements.txt",
     ],
 )
 def test_code_and_config_changes_activate_jobs(event_name, prefix, path) -> None:
@@ -183,6 +186,25 @@ def test_javascript_only_comparison_activates_code_gates(
 ) -> None:
     base = git(repo, "rev-parse", "HEAD")
     head = commit(repo, f"scripts/helper.{extension}")
+    completed, output = run_detector(
+        repo,
+        tmp_path,
+        event,
+        GITHUB_BASE_SHA=base,
+        GITHUB_HEAD_SHA=head,
+        GITHUB_BEFORE_SHA=base,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert output == "any-code-changed=true\ndocs-changed=false\n"
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+@pytest.mark.parametrize("path", ["uv.lock", "nested/Dockerfile", "requirements.txt"])
+def test_dependency_or_build_input_alone_activates_code_gates(
+    repo: Path, tmp_path: Path, event: str, path: str
+) -> None:
+    base = git(repo, "rev-parse", "HEAD")
+    head = commit(repo, path)
     completed, output = run_detector(
         repo,
         tmp_path,

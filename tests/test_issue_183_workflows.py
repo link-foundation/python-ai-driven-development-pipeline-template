@@ -96,7 +96,7 @@ def test_audit_success_is_required_for_all_package_and_container_writers(
         assert (verdict == expected.strip("'")) is eligible
 
 
-def test_codeql_uses_shared_extension_python_and_skips_scheduled_cache_writes():
+def test_codeql_uses_shared_extension_python() -> None:
     codeql = read_yaml(WORKFLOWS / "security.yml")["jobs"]["codeql"]
     setup = next(
         step
@@ -110,10 +110,31 @@ def test_codeql_uses_shared_extension_python_and_skips_scheduled_cache_writes():
         codeql["env"]["CODEQL_EXTRACTOR_PYTHON_OPTION_PYTHON_EXECUTABLE_NAME"]
         == "python3"
     )
+
+
+def test_codeql_trap_cache_stays_off_across_attempts_of_the_same_push() -> None:
+    security = read_yaml(WORKFLOWS / "security.yml")
+    assert "main" in security[True]["push"]["branches"]
+    steps = security["jobs"]["codeql"]["steps"]
     init = next(
-        step for step in codeql["steps"] if step.get("name") == "Initialize CodeQL"
+        step for step in steps if "github/codeql-action/init@" in step.get("uses", "")
     )
-    assert init["with"]["trap-caching"] == "${{ github.event_name != 'schedule' }}"
+    assert "if" not in init
+    # A default-branch push and its second attempt use the same event, SHA and
+    # workflow. A literal false gives both attempts the same disabled input.
+    assert init["with"]["trap-caching"] is False
+
+
+def test_codeql_report_action_resolves_from_the_checkout() -> None:
+    steps = read_yaml(WORKFLOWS / "security.yml")["jobs"]["codeql"]["steps"]
+    upload = next(
+        step for step in steps if step.get("name") == "Preserve CodeQL reports"
+    )
+    assert any(
+        step.get("uses", "").startswith("actions/checkout@")
+        for step in steps[: steps.index(upload)]
+    )
+    assert upload["uses"] == "./.github/actions/artifact"
 
 
 def test_markdown_changes_run_full_tree_pre_commit_hooks():

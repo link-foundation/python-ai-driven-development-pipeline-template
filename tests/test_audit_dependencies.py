@@ -7,6 +7,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from tests.workflow_budgets import read_yaml
+from tests.workflow_helpers import ROOT, WORKFLOWS
+
 SCRIPT_PATH = (
     Path(__file__).resolve().parent.parent / "scripts" / "audit_dependencies.py"
 )
@@ -81,8 +86,6 @@ def test_target_venv_is_created_without_pip(monkeypatch) -> None:
 
 
 def test_missing_dependency_surface_fails_the_audit(tmp_path: Path) -> None:
-    import pytest
-
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'x'\n")
     with pytest.raises(FileNotFoundError, match="docs/requirements.txt"):
         module.audit_dependencies(tmp_path)
@@ -109,8 +112,6 @@ def test_every_install_uses_the_committed_lock(monkeypatch) -> None:
 
 
 def test_missing_lock_is_rejected_before_any_install(tmp_path, monkeypatch) -> None:
-    import pytest
-
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'x'\n")
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs/requirements.txt").write_text("")
@@ -121,3 +122,42 @@ def test_missing_lock_is_rejected_before_any_install(tmp_path, monkeypatch) -> N
     )
     with pytest.raises(FileNotFoundError, match="uv.lock"):
         module.audit_dependencies(tmp_path)
+
+
+@pytest.mark.parametrize("options", [[], ["--no-install-project"]])
+def test_installer_keeps_locked_extras_in_both_bootstrap_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str]
+) -> None:
+    for tool, command in (("python", "exit 0"), ("uv", "printf '%s\\n' \"$@\"")):
+        executable = tmp_path / tool
+        executable.write_text(f"#!/bin/bash\n{command}\n")
+        executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    monkeypatch.delenv("GITHUB_PATH", raising=False)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/install-python-dependencies.sh"), *options],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=5,
+    )
+    assert result.stdout.splitlines() == [
+        "sync",
+        "--locked",
+        "--all-extras",
+        *options,
+    ]
+
+
+def test_python_audit_uses_dependency_only_installer_mode() -> None:
+    audit = read_yaml(WORKFLOWS / "dependency-audit.yml")["jobs"]["python-audit"]
+    step = next(
+        step
+        for step in audit["steps"]
+        if "scripts/audit_dependencies.py" in step.get("run", "")
+    )
+    assert (
+        "bash scripts/install-python-dependencies.sh --no-install-project"
+        in step["run"]
+    )
+    assert ".venv/bin/python scripts/audit_dependencies.py" in step["run"]

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
-import { isTransient, uploadWithRetry, downloadWithRetry } from '../.github/actions/artifact/transport.mjs';
+import { isTransient, uploadWithRetry, discoverArtifactsWithRetry, downloadWithRetry } from '../.github/actions/artifact/transport.mjs';
 import { findFiles, packagePages } from '../.github/actions/artifact/files.mjs';
 
 const network = (code = 'ENOTFOUND') => Object.assign(new Error(`Unable to make request: ${code}`), { code });
@@ -137,6 +137,63 @@ test('Pages artifact contains artifact.tar and the complete visible site', async
   assert.equal(path.basename(archive.file), 'artifact.tar');
   assert.match(execFileSync('tar', ['-tf', archive.file], { encoding: 'utf8' }), /index.html/);
   assert.equal(execFileSync('tar', ['-xOf', archive.file, './index.html'], { encoding: 'utf8' }), 'site');
+});
+
+test('download discovery retries delayed names and empty pattern matches', async () => {
+  const expected = { id: 21, name: 'pages-roundtrip-1' };
+  let names = 0;
+  let lists = 0;
+  const client = {
+    getArtifact: async name => {
+      assert.equal(name, expected.name);
+      if (++names === 1) throw notFound();
+      return { artifact: expected };
+    },
+    listArtifacts: async options => {
+      assert.deepEqual(options, { latest: true });
+      const unrelated = { id: 3, name: 'test-logs' };
+      return { artifacts: ++lists === 1 ? [unrelated] : [unrelated, expected] };
+    },
+  };
+  assert.deepEqual(await discoverArtifactsWithRetry(client, expected.name, '', noWait), [expected]);
+  assert.deepEqual(await discoverArtifactsWithRetry(client, '', 'pages-round*-1', noWait), [expected]);
+  assert.equal(names, 2);
+  assert.equal(lists, 2);
+});
+
+test('missing pattern matches fail after three attempts and access refusals fail immediately', async () => {
+  let calls = 0;
+  const client = { listArtifacts: async () => { calls++; return { artifacts: [] }; } };
+  await assert.rejects(discoverArtifactsWithRetry(client, '', 'dist-*', noWait), /No matching artifacts found/);
+  assert.equal(calls, 3);
+
+  calls = 0;
+  client.getArtifact = async () => { calls++; throw Object.assign(new Error('Forbidden'), { status: 403 }); };
+  await assert.rejects(discoverArtifactsWithRetry(client, 'dist', '', noWait), /Forbidden/);
+  assert.equal(calls, 1);
+});
+
+test('retry a download whose known ID is temporarily absent', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'download-visibility-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const artifact = { id: 123, name: 'dist', digest: `sha256:${'a'.repeat(64)}` };
+  const missing = () => Object.assign(notFound(), { message: 'No artifacts found for ID: 123' });
+  let calls = 0;
+  let extracts = 0;
+  const client = { downloadArtifact: async (id, { path: temporary }) => {
+    assert.equal(id, artifact.id);
+    if (++calls === 1) throw missing();
+    await writeFile(path.join(temporary, 'archive.zip'), 'bytes');
+    return { digestMismatch: false };
+  } };
+  await downloadWithRetry(client, artifact, root, { ...noWait, extract: async () => { extracts++; } });
+  assert.equal(calls, 2);
+  assert.equal(extracts, 1);
+
+  calls = 0;
+  client.downloadArtifact = async () => { calls++; throw missing(); };
+  await assert.rejects(downloadWithRetry(client, artifact, root, noWait), /No artifacts found for ID/);
+  assert.equal(calls, 3);
 });
 
 test('download retries transport, skips deprecated extraction and enforces digest', async (t) => {

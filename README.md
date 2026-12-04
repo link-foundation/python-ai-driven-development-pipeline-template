@@ -189,17 +189,19 @@ The GitHub Actions workflow provides:
 4. **Building**: Package building and validation
 5. **Coverage**: Automatic upload to Codecov
 
-Shell and JSON changes activate the code checks. Changes under `docs/`,
-`changelog.d/`, `dev/log/`, `examples/`, and `experiments/` remain excluded.
+Code checks cover changed paths such as lockfiles, Dockerfiles and requirements
+files. Markdown and changes under `docs/`, `changelog.d/`, `dev/log/`,
+`examples/`, and `experiments/` are excluded from the code checks.
 Dependabot PRs are exempt from the fragment requirement by authenticated author;
 branch names do not grant an exemption. Standalone shell scripts are checked
 with pinned ShellCheck in CI and pre-commit.
 
-Security checks probe dependency review availability first. A disabled Dependency
-graph warns on PRs and fails pushes to main and scheduled runs with the setting
-an administrator must enable: Settings → Code security → Dependency graph.
-Transient API failures are retried and reported as unknown, without claiming the
-setting is disabled. Set `DEPENDENCY_GRAPH_DEBUG=1` for response tracing.
+Security checks probe dependency review availability first. When GitHub confirms
+the dependency graph is disabled, PRs skip the review with a warning and main or
+scheduled runs fail with instructions to enable it under **Settings → Code
+security → Dependency graph**. Inconclusive responses are retried and fail the
+check on every event if they persist. Set `DEPENDENCY_GRAPH_DEBUG=1` for
+response tracing.
 
 ### Runner and link-check policy
 

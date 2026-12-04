@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { ArtifactNotFoundError } from '@actions/artifact';
 
 export function isTransient(error) {
   const chain = [];
@@ -17,13 +18,14 @@ export function isTransient(error) {
     /\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH|EPIPE|429|5\d\d)\b|socket hang up/i.test(message);
 }
 
-export async function withRetry(operation, { sleep = delay, log = console.log } = {}) {
+async function withRetry(operation, { sleep = delay, log = console.log, retryNotFound = false } = {}) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       return await operation(attempt);
     } catch (error) {
-      if (!isTransient(error) || attempt === 3) throw error;
-      log(`Transient artifact transport failure; retry ${attempt + 1}/3 in ${attempt * 5}s: ${error.message}`);
+      const missing = retryNotFound && error.name === 'ArtifactNotFoundError';
+      if (attempt === 3 || (!missing && !isTransient(error))) throw error;
+      log(`Artifact service request failed; retry ${attempt + 1}/3 in ${attempt * 5}s: ${error.message}`);
       await sleep(attempt * 5000);
     }
   }
@@ -50,6 +52,19 @@ export async function uploadWithRetry(client, name, files, root, options, retryO
   }, retryOptions);
 }
 
+export async function discoverArtifactsWithRetry(client, name, pattern, options) {
+  // A finalized artifact can take time to appear in the same-run service.
+  return withRetry(async () => {
+    if (name) return [(await client.getArtifact(name)).artifact];
+    const expression = (pattern || '*').split('*').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+    const matcher = new RegExp(`^${expression}$`);
+    const { artifacts } = await client.listArtifacts({ latest: true });
+    const matches = artifacts.filter(artifact => matcher.test(artifact.name));
+    if (!matches.length) throw new ArtifactNotFoundError('No matching artifacts found');
+    return matches;
+  }, { ...options, retryNotFound: true });
+}
+
 export async function downloadWithRetry(client, artifact, destination, options = {}) {
   if (!/^sha256:[a-f0-9]{64}$/i.test(artifact.digest || '')) throw new Error(`Missing/invalid artifact digest for ${artifact.name}`);
   const extract = options.extract || ((archive, target) => {
@@ -70,5 +85,5 @@ export async function downloadWithRetry(client, artifact, destination, options =
     } finally {
       await rm(temporary, { recursive: true, force: true });
     }
-  }, options);
+  }, { ...options, retryNotFound: true });
 }

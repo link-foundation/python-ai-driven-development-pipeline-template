@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -18,8 +19,9 @@ def run_probe(
     event: str = "pull_request",
     *,
     retry_seconds: str = "0",
-):
-    """Each fake gh invocation consumes one response; success is the word OK."""
+    debug: str = "0",
+) -> tuple[subprocess.CompletedProcess[str], str, list[str]]:
+    """Each fake gh invocation consumes one response."""
     fake = tmp_path / "gh"
     fake.write_text("""#!/usr/bin/env python3
 import json, os, sys
@@ -29,13 +31,16 @@ responses = json.loads(state.read_text())
 response = responses.pop(0)
 state.write_text(json.dumps(responses))
 if response == 'OK':
-    print('{}')
+    print('[]')
     sys.exit(0)
+if response == 'INVALID':
+    print('<html>proxy error</html>')
+    sys.exit(0)
+print('{"message":"mocked GitHub API error"}', end='', flush=True)
 print(response, file=sys.stderr)
 sys.exit(1)
 """)
     fake.chmod(0o755)
-    import json
 
     state = tmp_path / "state.json"
     state.write_text(json.dumps(responses))
@@ -55,6 +60,7 @@ sys.exit(1)
             "GITHUB_SHA": "a" * 40,
             "GITHUB_OUTPUT": str(output),
             "DEPENDENCY_GRAPH_RETRY_SECONDS": retry_seconds,
+            "DEPENDENCY_GRAPH_DEBUG": debug,
         },
     )
     return (
@@ -64,22 +70,27 @@ sys.exit(1)
     )
 
 
-def test_enabled_graph_passes(tmp_path) -> None:
+def test_enabled_graph_passes(tmp_path: Path) -> None:
     result, output, remaining = run_probe(tmp_path, ["OK"])
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "enabled=true" in output
+    assert output == "enabled=true\nstate=enabled\n"
     assert not remaining
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push", "schedule"])
-def test_disabled_graph_is_advisory_only_on_prs(tmp_path, event) -> None:
-    result, output, remaining = run_probe(
-        tmp_path,
-        ["gh: Dependency review is not supported on this repository. (HTTP 403)"],
-        event,
-    )
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "gh: Dependency graph is disabled. (HTTP 403)",
+        "gh: Dependency graph is not enabled for this repository. (HTTP 403)",
+    ],
+)
+def test_disabled_graph_is_advisory_only_on_prs(
+    tmp_path: Path, event: str, answer: str
+) -> None:
+    result, output, remaining = run_probe(tmp_path, [answer], event)
     assert result.returncode == (0 if event == "pull_request" else 1)
-    assert "enabled=false" in output
+    assert output == "enabled=false\nstate=disabled\n"
     assert (
         "::warning::" in result.stdout
         if event == "pull_request"
@@ -87,34 +98,71 @@ def test_disabled_graph_is_advisory_only_on_prs(tmp_path, event) -> None:
     )
     assert "https://github.com/owner/repo/settings/security_analysis" in result.stdout
     assert "Dependency graph -> Enable" in result.stdout
+    assert answer not in result.stdout + result.stderr
+    assert "mocked GitHub API error" not in result.stdout + result.stderr
     assert not remaining
 
 
 @pytest.mark.parametrize(
     "error",
     [
+        "gh: Forbidden (HTTP 403)",
+        "gh: Resource not accessible by integration (HTTP 403)",
+        "gh: Dependency review is not supported on this repository. (HTTP 403)",
         "gh: secondary rate limit (HTTP 403)",
         "gh: API rate limit exceeded (HTTP 403)",
+        "gh: Too Many Requests (HTTP 429)",
         "gh: Bad Gateway (HTTP 502)",
+        "gh: Dependency graph is disabled. (HTTP 503)",
+        "gh: Service Unavailable (HTTP 503)",
+        "read: connection reset by peer",
         "network connection refused",
         "gh: Not Found (HTTP 404)",
+        "INVALID",
     ],
 )
-def test_transient_errors_are_retried_and_never_called_disabled(
-    tmp_path, error
+def test_inconclusive_errors_are_retried_then_fail_pull_requests(
+    tmp_path: Path, error: str
 ) -> None:
-    result, output, remaining = run_probe(tmp_path, [error, error, error], "push")
+    result, output, remaining = run_probe(tmp_path, [error, error, error])
     assert result.returncode == 1
-    assert "enabled=unknown" in output
-    assert "unknown" in result.stdout
+    assert output == "enabled=unknown\nstate=unknown\n"
+    assert "::error::Dependency graph status is unknown" in result.stdout
     assert "Dependency graph is disabled" not in result.stdout
+    assert error not in result.stdout + result.stderr
+    assert "mocked GitHub API error" not in result.stdout + result.stderr
+    assert "<html>" not in result.stdout + result.stderr
     assert not remaining
 
 
-def test_retry_can_recover(tmp_path) -> None:
+@pytest.mark.parametrize("event", ["push", "schedule"])
+def test_inconclusive_errors_also_fail_on_the_default_branch(
+    tmp_path: Path, event: str
+) -> None:
     result, output, remaining = run_probe(
-        tmp_path, ["gh: Bad Gateway (HTTP 502)"] * 2 + ["OK"], retry_seconds="0.01"
+        tmp_path, ["network connection refused"] * 3, event
+    )
+    assert result.returncode == 1
+    assert output == "enabled=unknown\nstate=unknown\n"
+    assert not remaining
+
+
+def test_retry_can_recover(tmp_path: Path) -> None:
+    result, output, remaining = run_probe(
+        tmp_path,
+        ["gh: Forbidden (HTTP 403)", "gh: Too Many Requests (HTTP 429)", "OK"],
+        retry_seconds="0.01",
     )
     assert result.returncode == 0
     assert "enabled=true" in output
+    assert not remaining
+
+
+def test_debug_mode_exposes_the_raw_api_replies(tmp_path: Path) -> None:
+    answer = "gh: Service Unavailable (HTTP 503)"
+    result, output, remaining = run_probe(tmp_path, [answer] * 3, debug="1")
+    assert result.returncode == 1
+    assert result.stdout.count(answer) == 3
+    assert result.stdout.count('{"message":"mocked GitHub API error"}') == 3
+    assert output == "enabled=unknown\nstate=unknown\n"
     assert not remaining
