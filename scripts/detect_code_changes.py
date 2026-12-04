@@ -28,7 +28,7 @@ Environment variables (set by GitHub Actions):
     - GITHUB_BEFORE_SHA: Previous tip for push events
 
 Outputs (written to GITHUB_OUTPUT):
-    - any-code-changed: 'true' if any code files changed outside excluded paths
+    - any-code-changed: 'true' if any changed path is outside the exclusions
     - docs-changed: 'true' if any markdown file or file under docs/ changed
 """
 
@@ -44,17 +44,6 @@ EXCLUDED_FOLDERS = (
     "docs/",
     "examples/",
     "experiments/",
-)
-CODE_EXTENSIONS = (
-    ".py",
-    ".sh",
-    ".json",
-    ".toml",
-    ".yml",
-    ".yaml",
-    ".js",
-    ".mjs",
-    ".cjs",
 )
 
 
@@ -138,12 +127,7 @@ def detect_change_types(
         raise ValueError(message)
 
     code_changed = any(
-        (
-            file_path.endswith(CODE_EXTENSIONS)
-            or file_path.startswith(".github/workflows/")
-        )
-        and not is_excluded_from_code_changes(file_path)
-        for file_path in changed_files
+        not is_excluded_from_code_changes(file_path) for file_path in changed_files
     )
     docs_changed = any(is_docs_change(file_path) for file_path in changed_files)
     return {"any-code-changed": code_changed, "docs-changed": docs_changed}
