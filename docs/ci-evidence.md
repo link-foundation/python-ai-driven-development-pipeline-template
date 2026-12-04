@@ -123,7 +123,10 @@ including documentation, build and security tools. Install with
 so Hatchling comes from the audited lock rather than a second resolution.
 `docs/requirements.txt` mirrors the docs extra for external documentation
 services. The security audit exports the lock as constraints before resolving
-both manifest surfaces, and audits every extra. Update with `uv lock --upgrade`
+both manifest surfaces, and audits every extra. The audit bootstrap syncs the
+locked extras with `--no-install-project`. The audit script installs the project
+into its own target environment and runs the auditor from a separate environment.
+Update with `uv lock --upgrade`
 and keep floors and pre-commit Ruff/mypy versions aligned.
 
 JavaScript development uses Node 26.13.1 and npm 12.2.2. Local JavaScript actions

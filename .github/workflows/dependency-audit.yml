@@ -34,7 +34,7 @@ jobs:
             cd python
           fi
           bash scripts/run-with-budget-warning.sh "$INSTALL_BUDGET_SECONDS" \
-            "Install Python dependencies" bash scripts/install-python-dependencies.sh
+            "Install Python dependencies" bash scripts/install-python-dependencies.sh --no-install-project
           .venv/bin/python scripts/audit_dependencies.py
 
   # The Python audit above cannot see npm. The artifact action bundles its
