@@ -203,7 +203,7 @@ jobs:
         # npm bundles its own CLI dependencies; the exact release fixes that tree.
         env:
           NPM_INSTALL_BUDGET_SECONDS: 120
-        run: bash "$PYTHON_ROOT/scripts/run-with-budget-warning.sh" "$NPM_INSTALL_BUDGET_SECONDS" "Install pinned npm" npm install --global npm@12.2.2 # zizmor: ignore[adhoc-packages]
+        run: bash "$PYTHON_ROOT/scripts/run-with-budget-warning.sh" "$NPM_INSTALL_BUDGET_SECONDS" "Install pinned npm" bash "$PYTHON_ROOT/scripts/retry-npm.sh" npm install --global npm@12.2.2 # zizmor: ignore[adhoc-packages]
 
       - name: Check for secrets
         env:
@@ -212,7 +212,7 @@ jobs:
           bash "$PYTHON_ROOT/scripts/run-with-budget-warning.sh" \
             "$SECRETLINT_BUDGET_SECONDS" "Check for secrets" \
             bash -euo pipefail -c '
-              npm ci --prefix .github/actions/artifact --ignore-scripts --no-audit --no-fund
+              bash "$PYTHON_ROOT/scripts/retry-npm.sh" npm ci --prefix .github/actions/artifact --ignore-scripts --no-audit --no-fund
               npm exec --prefix .github/actions/artifact -- secretlint "**/*"
             '
 
@@ -268,6 +268,9 @@ jobs:
       - name: Run repository hooks
         env:
           PRE_COMMIT_BUDGET_SECONDS: 360
+          PIPX_HOME: ${{ runner.temp }}/hooks-pipx
+          PIPX_SHARED_LIBS: ${{ runner.temp }}/hooks-pipx/shared
+          PIPX_BIN_DIR: ${{ runner.temp }}/hooks-pipx/bin
         run: >- # zizmor: ignore[adhoc-packages]
           bash scripts/run-with-budget-warning.sh "$PRE_COMMIT_BUDGET_SECONDS" "Run pre-commit hooks"
           pipx run pre-commit==4.7.0 run --all-files --show-diff-on-failure

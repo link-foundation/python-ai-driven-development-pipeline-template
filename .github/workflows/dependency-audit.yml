@@ -59,7 +59,7 @@ jobs:
         # npm's CLI dependencies are bundled in this exact bootstrap release.
         env:
           NPM_INSTALL_BUDGET_SECONDS: 120
-        run: bash scripts/run-with-budget-warning.sh "$NPM_INSTALL_BUDGET_SECONDS" "Install pinned npm" npm install --global npm@12.2.2 # zizmor: ignore[adhoc-packages]
+        run: bash scripts/run-with-budget-warning.sh "$NPM_INSTALL_BUDGET_SECONDS" "Install pinned npm" bash scripts/retry-npm.sh npm install --global npm@12.2.2 # zizmor: ignore[adhoc-packages]
 
       - name: Audit every committed package-lock.json
         env:
