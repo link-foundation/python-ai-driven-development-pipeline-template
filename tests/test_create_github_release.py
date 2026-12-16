@@ -368,3 +368,23 @@ def test_append_pypi_badge_if_missing_does_not_duplicate_badge() -> None:
     assert (
         module.append_pypi_badge_if_missing(existing, "my-package", "1.2.3") == existing
     )
+
+
+def test_promote_staged_release_without_rewriting_notes(monkeypatch):
+    commands = []
+    monkeypatch.setattr(
+        module, "get_github_release", lambda *args: {"draft": False, "prerelease": True}
+    )
+    monkeypatch.setattr(module, "run_command", commands.append)
+    module.create_release("1.2.3", "owner/repo", "Release notes")
+    assert commands == [
+        [
+            "gh",
+            "release",
+            "edit",
+            "v1.2.3",
+            "--repo",
+            "owner/repo",
+            "--prerelease=false",
+        ]
+    ]

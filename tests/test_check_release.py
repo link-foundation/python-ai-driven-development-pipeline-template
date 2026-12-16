@@ -31,11 +31,17 @@ def module():
 
 @pytest.mark.parametrize("subdirectory", [".", "python"])
 @pytest.mark.parametrize(
-    "pypi_exists,github_exists",
-    [(False, False), (True, False), (False, True), (True, True)],
+    "pypi_exists,github_exists,staged",
+    [
+        (False, False, False),
+        (True, False, False),
+        (False, True, False),
+        (True, True, False),
+        (True, False, True),
+    ],
 )
 def test_release_decision_uses_both_artifacts(
-    module, monkeypatch, tmp_path, subdirectory, pypi_exists, github_exists
+    module, monkeypatch, tmp_path, subdirectory, pypi_exists, github_exists, staged
 ) -> None:
     """A tag alone cannot hide a missing PyPI version or GitHub release."""
     root = tmp_path / subdirectory
@@ -50,9 +56,11 @@ def test_release_decision_uses_both_artifacts(
 
     def github_release(repository, tag):
         seen.append((repository, tag))
-        return github_exists
+        return (
+            {"draft": False, "prerelease": staged} if github_exists or staged else None
+        )
 
-    monkeypatch.setattr(module, "github_release_exists", github_release)
+    monkeypatch.setattr(module, "get_github_release", github_release)
     outputs = module.check_release(tmp_path, "owner/repo")
     tag = "v1.2.3" if subdirectory == "." else "py_v1.2.3"
     assert seen == [("owner/repo", tag)]

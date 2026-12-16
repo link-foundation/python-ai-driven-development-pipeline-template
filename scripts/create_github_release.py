@@ -192,6 +192,19 @@ def create_release(
     tag = build_release_tag(version, multi_language)
     existing = get_github_release(repository, tag)
     if existing is not None and not existing.get("draft", False):
+        if existing.get("prerelease") and not prerelease:
+            run_command(
+                [
+                    "gh",
+                    "release",
+                    "edit",
+                    tag,
+                    "--repo",
+                    repository,
+                    "--prerelease=false",
+                ]
+            )
+            return
         print(f"GitHub release {tag} already exists; keeping the published release")
         return
     title = build_release_title(version, distribution_name, multi_language)
@@ -230,6 +243,8 @@ def create_release(
 
     if prerelease:
         cmd.append("--prerelease")
+    elif existing is not None:
+        cmd.append("--prerelease=false")
 
     run_command(cmd)
     print(f"\n✅ GitHub release {tag} created successfully!")

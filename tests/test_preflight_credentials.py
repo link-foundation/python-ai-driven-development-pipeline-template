@@ -357,3 +357,28 @@ def test_summary_prints_each_overall_verdict(
     summary = tmp_path / "summary.md"
     run_script({**pypi_only_env(fake_endpoints), "GITHUB_STEP_SUMMARY": str(summary)})
     assert f"**Verdict: {verdict}**" in summary.read_text()
+
+
+@pytest.mark.parametrize("mode", ["report", "release"])
+@pytest.mark.parametrize("status", [401, 429])
+def test_docker_exchange(fake_endpoints, mode, status):
+    fake = fake_endpoints
+    fake.auth_status = status
+    result = run_script(
+        {
+            **pypi_only_env(fake),
+            "PREFLIGHT_MODE": mode,
+            "DOCKER_AUTH": fake.url,
+            "DOCKER_REGISTRY": fake.url,
+            "DOCKERHUB_IMAGE": fake.image,
+            "DOCKERHUB_USERNAME": "user",
+            "DOCKERHUB_TOKEN": "token",
+        }
+    )
+    assert result.returncode == int(mode == "release" and status == 401)
+    assert not any("uploads" in path for _, path in fake.requests)
+    if status == 401:
+        for field in ("FAIL", "DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN", fake.image):
+            assert field in result.stdout
+    else:
+        assert "UNKNOWN" in result.stdout
