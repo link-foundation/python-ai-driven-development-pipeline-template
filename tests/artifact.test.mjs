@@ -231,6 +231,8 @@ test('archiver-utils and readdir-glob use patched glob and minimatch without cha
   // glob 14.0.2+ and minimatch 11.0.1+ fix GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249 (issue #132).
   assert.deepEqual(globs.map(([key, value]) => [key, value.version]), [['node_modules/glob', manifest.overrides['archiver-utils'].glob]]);
   const minimatches = Object.entries(lock.packages).filter(([key]) => key.endsWith('node_modules/minimatch'));
+  const [major, minor, patch] = manifest.dependencies.minimatch.split(".").map(Number);
+  assert.ok(major > 11 || (major === 11 && (minor > 0 || patch >= 10)), "GHSA-3924-r96c-gp9w");
   assert.deepEqual(minimatches.map(([key, value]) => [key, value.version]), [['node_modules/minimatch', manifest.dependencies.minimatch]]);
   assert.ok(Object.values(lock.packages).every(value => !value.deprecated), 'no deprecated packages are locked');
 
