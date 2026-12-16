@@ -89,7 +89,9 @@ configuration notifications are checked even when execution succeeds and the
 findings list is empty. Errors, warnings (including the SARIF default when level
 is omitted), unknown levels, malformed records and malformed arrays fail the
 gate, with descriptor, location and message context. Valid note/none
-notifications remain informational. Reports are uploaded even when the gate
+notifications remain informational. The gate also requires nonempty interpreter
+logs and rejects error diagnostics even if the SARIF invocation succeeded.
+Reports and interpreter logs are uploaded even when the gate
 fails. The aggregate Security status therefore observes these failures directly.
 
 The link checker accepts actual live-link recovery, but archive snapshots are

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -143,13 +144,48 @@ def validate_report(payload: object) -> list[str]:
     return errors
 
 
-def main(directory: Path) -> int:
+LEVEL = re.compile(
+    r"^\s*(?:\d{4}-\d\d-\d\dT\S+\s+)?(?:\[[^\]]+\]\s*)*\[?(?:ERROR|FATAL|SEVERE)\b",
+    re.IGNORECASE,
+)
+PATH_ERROR = re.compile(
+    r"While processing path-problem rule .*got .* node that does not appear in graph:"
+)
+
+
+def interpreter_errors(directory: Path) -> list[str]:
+    """Check all interpreter output independently of SARIF invocation status."""
+    logs = sorted(directory.rglob("*.log"))
+    if directory.is_symlink() or not logs:
+        return [f"No CodeQL interpreter logs in {directory}"]
+    errors = []
+    for log in logs:
+        if log.is_symlink() or not log.is_file():
+            errors.append(f"Invalid interpreter log: {log}")
+            continue
+        try:
+            content = log.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            errors.append(f"Cannot read {log}: {error}")
+            continue
+        if not content.strip():
+            errors.append(f"Empty interpreter log: {log}")
+        for number, line in enumerate(content.splitlines(), 1):
+            if LEVEL.search(line) or PATH_ERROR.search(line):
+                errors.append(f"{log}:{number}: {json.dumps(line)}")
+    return errors
+
+
+def main(directory: Path, interpreter: Path) -> int:
     """Validate all reports, failing closed when evidence is unavailable."""
     reports = sorted(directory.rglob("*.sarif")) if directory.is_dir() else []
     if not reports:
         print(f"No CodeQL SARIF reports found in {directory}", file=sys.stderr)
         return 1
-    failures = 0
+    diagnostics = interpreter_errors(interpreter)
+    for diagnostic in diagnostics:
+        print(diagnostic)
+    failures = len(diagnostics)
     for report in reports:
         try:
             errors = validate_report(json.loads(report.read_text(encoding="utf-8")))
@@ -164,4 +200,6 @@ def main(directory: Path) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1]) if len(sys.argv) == 2 else Path("codeql-results")))
+    reports = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("codeql-results")
+    logs = Path(sys.argv[2]) if len(sys.argv) > 2 else reports / "interpreter"
+    sys.exit(main(reports, logs))

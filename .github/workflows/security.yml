@@ -69,11 +69,14 @@ jobs:
 
       - name: Analyze
         uses: github/codeql-action/analyze@v4.39.3
+        env:
+          CODEQL_ACTION_EXTRA_OPTIONS: >-
+            {"database":{"interpret-results":["--logdir=${{ github.workspace }}/codeql-results/interpreter"]}}
         with:
           output: codeql-results
 
       - name: Reject CodeQL findings
-        run: python scripts/check_codeql_results.py codeql-results
+        run: python scripts/check_codeql_results.py codeql-results codeql-results/interpreter
 
       - name: Preserve CodeQL reports
         if: always()
