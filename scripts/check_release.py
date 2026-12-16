@@ -103,7 +103,11 @@ def get_github_release(repository: str, tag: str) -> dict | None:
 def github_release_exists(repository: str, tag: str) -> bool:
     """Check a published GitHub release, independently of whether its tag exists."""
     release = get_github_release(repository, tag)
-    return release is not None and not release.get("draft", False)
+    return (
+        release is not None
+        and not release.get("draft", False)
+        and not release.get("prerelease", False)
+    )
 
 
 def check_release(repository_root: Path, repository: str) -> dict[str, str]:

@@ -133,6 +133,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ZIZMOR_BUDGET_SECONDS: 240
+          PIPX_HOME: ${{ runner.temp }}/zizmor-pipx
+          PIPX_SHARED_LIBS: ${{ runner.temp }}/zizmor-pipx/shared
+          PIPX_BIN_DIR: ${{ runner.temp }}/zizmor-pipx/bin
         run: |
           bash scripts/run-with-budget-warning.sh "$ZIZMOR_BUDGET_SECONDS" \
             "Audit pedantic workflow findings" \
@@ -183,7 +186,7 @@ jobs:
         # npm's CLI dependencies are bundled in this exact bootstrap release.
         env:
           NPM_INSTALL_BUDGET_SECONDS: 120
-        run: bash scripts/run-with-budget-warning.sh "$NPM_INSTALL_BUDGET_SECONDS" "Install pinned npm" npm install --global npm@12.2.2 # zizmor: ignore[adhoc-packages]
+        run: bash scripts/run-with-budget-warning.sh "$NPM_INSTALL_BUDGET_SECONDS" "Install pinned npm" bash scripts/retry-npm.sh npm install --global npm@12.2.2 # zizmor: ignore[adhoc-packages]
 
       - name: Install pinned artifact dependencies
         env:
@@ -191,7 +194,7 @@ jobs:
         run: |
           bash scripts/run-with-budget-warning.sh "$ARTIFACT_INSTALL_BUDGET_SECONDS" \
             "Install pinned artifact dependencies" \
-            npm ci --prefix .github/actions/artifact --ignore-scripts --no-audit --no-fund
+            bash scripts/retry-npm.sh npm ci --prefix .github/actions/artifact --ignore-scripts --no-audit --no-fund
 
       - name: Test transport recovery and refusal
         run: node --throw-deprecation --test tests/artifact.test.mjs

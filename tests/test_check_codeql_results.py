@@ -25,7 +25,11 @@ def report(results=None, **run_fields):
     }
 
 
-def gate(path):
+def gate(path, content="INFO: done"):
+    if content is not None and path.is_dir():
+        logs = path / "interpreter"
+        logs.mkdir(exist_ok=True)
+        (logs / "interpret-results.log").write_text(content)
     return subprocess.run(
         [sys.executable, str(SCRIPT), str(path)],
         capture_output=True,
@@ -247,3 +251,23 @@ def test_accepts_codeql_empty_informational_message(tmp_path, key, level):
         )
     )
     assert gate(tmp_path).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "  ",
+        "INFO: ok\n[ERROR] lost path",
+        "ERROR: While processing path-problem rule actions/cache, got end node that does not appear in graph: Run Step.",
+    ],
+)
+def test_clean_sarif_requires_interpreter_evidence(tmp_path, content):
+    (tmp_path / "actions.sarif").write_text(
+        json.dumps(report(invocations=[{"executionSuccessful": True}]))
+    )
+    result = gate(tmp_path, content)
+    assert result.returncode == 1
+    if content and content.strip():
+        assert f"interpret-results.log:{len(content.splitlines())}:" in result.stdout
+        assert content.splitlines()[-1] in result.stdout

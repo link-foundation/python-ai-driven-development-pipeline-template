@@ -14,9 +14,14 @@ def test_codeql_runs_full_analysis_and_gates_local_results():
     assert "language: [python, actions]" in job
     analyze = workflow_step_block(job, "Analyze")
     assert "output: codeql-results" in analyze
+    assert "CODEQL_ACTION_EXTRA_OPTIONS" in analyze
+    assert "interpret-results" in analyze and "--logdir=" in analyze
     assert "upload: false" not in analyze
     gate = workflow_step_block(job, "Reject CodeQL findings")
-    assert "python scripts/check_codeql_results.py codeql-results" in gate
+    assert (
+        "python scripts/check_codeql_results.py codeql-results codeql-results/interpreter"
+        in gate
+    )
     assert "continue-on-error" not in job
     evidence = workflow_step_block(job, "Preserve CodeQL reports")
     assert "if: always()" in evidence
