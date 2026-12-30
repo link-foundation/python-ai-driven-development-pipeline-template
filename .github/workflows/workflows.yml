@@ -129,7 +129,7 @@ jobs:
       # actionlint image above it reports nothing, and stays silent until
       # someone reintroduces a mutable image reference (issue #75).
       - name: Audit for pedantic-only high-severity findings
-        timeout-minutes: 5
+        timeout-minutes: 4
         uses: zizmorcore/zizmor-action@v0.8.1
         with:
           advanced-security: false

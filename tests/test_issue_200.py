@@ -63,4 +63,4 @@ def test_pedantic_audit_isolated_installer():
         persona="pedantic",
         **{"min-confidence": "high", "min-severity": "high", "online-audits": True},
     )
-    assert pedantic["timeout-minutes"] == 5
+    assert pedantic["timeout-minutes"] * 60 == 240
