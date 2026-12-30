@@ -333,6 +333,8 @@ def test_recheck_step_recovers_only_healthy_urls_and_never_reasks_a_404(
         report.write_text(
             "\n".join(
                 [
+                    "| Total | 4 |",
+                    "| Errors | 4 |",
                     "## Errors per input",
                     f"- [ERROR] <{base}/healthy> | Connection reset by peer",
                     f"- [ERROR] <{base}/dead> | Connection reset by peer",
@@ -377,7 +379,10 @@ def test_releases_the_gate_only_when_every_unanswered_link_recovered(
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}"
         report = tmp_path / "out.md"
-        report.write_text(f"- [TIMEOUT] <{base}/slow> | Timeout\n", encoding="utf-8")
+        report.write_text(
+            f"| Total | 2 |\n| Timeouts | 2 |\n- [TIMEOUT] <{base}/slow> | Timeout\n- [TIMEOUT] <{base}/slow> | Timeout\n",
+            encoding="utf-8",
+        )
         recovered_path = tmp_path / "recovered.txt"
         output_path = tmp_path / "github-output.txt"
 
@@ -413,7 +418,7 @@ def test_exits_0_even_when_the_report_is_missing_entirely(tmp_path: Path) -> Non
 def test_nothing_to_reask_when_every_failure_carrying_a_status(tmp_path: Path) -> None:
     report = tmp_path / "out.md"
     report.write_text(
-        "* [404] https://example.com/missing | Rejected status code: 404 Not Found\n",
+        "| Total | 1 |\n| Errors | 1 |\n* [404] https://example.com/missing | Rejected status code: 404 Not Found\n",
         encoding="utf-8",
     )
 

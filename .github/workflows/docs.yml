@@ -157,6 +157,7 @@ jobs:
 
       - name: Check aggregate pipeline status
         env:
+          REQUIRED_JOBS: build ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_GITHUB_PAGES == 'true' && 'deploy' || '' }}
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}

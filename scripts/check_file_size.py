@@ -122,7 +122,8 @@ def count_lines(file_path: Path) -> int:
     Returns:
         Number of lines
     """
-    return len(file_path.read_text(encoding="utf-8").split("\n"))
+    with file_path.open(encoding="utf-8") as handle:
+        return sum(1 for _ in handle)
 
 
 def classify_line_count(

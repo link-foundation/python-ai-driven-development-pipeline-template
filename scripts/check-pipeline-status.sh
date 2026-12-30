@@ -22,8 +22,13 @@ select_by_result() {
   SELECTION="$selection" NEEDS_JSON="$NEEDS_JSON" python3 - <<'PY'
 import json
 import os
+import re
 
 needs = json.loads(os.environ["NEEDS_JSON"])
+if not isinstance(needs, dict) or not needs or not all(
+    re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", key) for key in needs
+):
+    raise SystemExit("Expected a nonempty needs object with valid job IDs")
 selection = os.environ["SELECTION"]
 required = set(os.environ.get("REQUIRED_JOBS", "").split())
 for name, details in needs.items():

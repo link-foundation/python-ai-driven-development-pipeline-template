@@ -182,3 +182,45 @@ def test_health_workflow_is_scheduled_read_only_and_gated():
     assert "github.event_name == 'pull_request'" in regression
     assert "pytest tests/test_dependabot_health.py" in regression
     assert "needs: [health]" in workflow_job_block(workflow, "pipeline-status")
+
+
+def test_retired_group(tmp_path, capsys):
+    row = pull(age=16) | dict(
+        title='Bump the "all-dependencies" group with 1 update across multiple ecosystems',
+        head=dict(ref="dependabot/all_dependencies-92a3611f03"),
+    )
+    config = tmp_path / "dependabot.yml"
+    config.write_text(
+        "version: 2\nupdates: [{package-ecosystem: pip, directory: /, schedule: {interval: weekly}}]\n"
+    )
+    groups = health.configured_groups(config)
+    assert not health.find_stuck([row], now=NOW, groups=groups)
+    assert "retired" in capsys.readouterr().out
+    assert health.find_stuck(
+        [row | dict(body=health.REBASE_BANNER * 3)], now=NOW, groups=groups
+    )
+    assert health.find_stuck([row | dict(head={})], now=NOW, groups=groups)
+    for extra in [
+        "multi-ecosystem-groups: {all-dependencies: {schedule: {interval: weekly}}}",
+        "updates: null",
+    ]:
+        config.write_text(config.read_text() + extra + "\n")
+        assert health.find_stuck(
+            [row], now=NOW, groups=health.configured_groups(config)
+        )
+
+
+@pytest.mark.parametrize(
+    "row", [dict(state="bad"), dict(state="open"), pull(login=" ")]
+)
+def test_invalid_later_page(monkeypatch, row):
+    monkeypatch.setattr(
+        health,
+        "run_gh",
+        Mock(
+            return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps([[pull()], [row]])
+            )
+        ),
+    )
+    assert health.main(["--repo", "a/b"]) == 1

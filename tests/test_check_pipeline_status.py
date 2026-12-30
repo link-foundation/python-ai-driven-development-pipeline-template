@@ -271,3 +271,23 @@ def test_fork_cancellation_uses_exact_pr_head(tmp_path, branch_name, ref_state) 
         assert "Cancelled jobs in a superseded run" in completed.stdout
     else:
         assert "Pipeline has cancelled jobs" in completed.stdout
+
+
+@pytest.mark.parametrize(
+    "needs,expected",
+    [
+        ({}, 1),
+        ([], 1),
+        ({"": {"result": "failure"}}, 1),
+        ({"ok": {"result": "success"}, "optional": {"result": "skipped"}}, 0),
+    ],
+)
+def test_validate_context(needs, expected):
+    assert (
+        subprocess.run(
+            ["bash", str(GATE)],
+            env={**os.environ, "NEEDS_JSON": json.dumps(needs)},
+            timeout=5,
+        ).returncode
+        == expected
+    )

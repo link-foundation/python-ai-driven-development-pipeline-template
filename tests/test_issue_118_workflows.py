@@ -66,7 +66,7 @@ def test_link_scan_uses_directory_extensions_and_persists_cache() -> None:
 def test_pedantic_workflow_audit_is_online() -> None:
     job = workflow_job_block(read_workflow("workflows.yml"), "zizmor")
     step = workflow_step_block(job, "Audit for pedantic-only high-severity findings")
-    assert "GH_TOKEN: ${{ github.token }}" in step
+    assert "online-audits: true" in step
     assert "--offline" not in step
     assert "contents: read" in job
 

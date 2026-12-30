@@ -174,7 +174,11 @@ def test_installer_uses_arm_pin_on_arm_runner(tmp_path, release_server):
     ("exit_code", "report", "expected"),
     [
         (0, "| 🔍 Total | 12 |", 0),
-        (2, "| 🔍 Total | 12 |\n## Errors\n* [404] https://invalid.example", 0),
+        (
+            2,
+            "| 🔍 Total | 12 |\n| Errors | 1 |\n## Errors\n* [404] https://invalid.example",
+            0,
+        ),
         (0, "| 🔍 Total | 0 |", 1),
         (2, "| 🔍 Total | 0 |", 1),
         (2, "", 1),

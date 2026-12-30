@@ -42,14 +42,15 @@ jobs:
         with:
           python-version: '3.15.2'
 
-      - name: Verify health policy in pull requests
-        if: github.event_name == 'pull_request'
+      - name: Install locked dependencies
         env:
           INSTALL_BUDGET_SECONDS: 300
         run: |
           bash scripts/run-with-budget-warning.sh "$INSTALL_BUDGET_SECONDS" \
             "Install Python dependencies" bash scripts/install-python-dependencies.sh
-          .venv/bin/python -m pytest tests/test_dependabot_health.py
+      - name: Verify health policy in pull requests
+        if: github.event_name == 'pull_request'
+        run: .venv/bin/python -m pytest tests/test_dependabot_health.py
 
       - name: Report stuck Dependabot pull requests
         if: github.event_name != 'pull_request'
@@ -70,6 +71,7 @@ jobs:
 
       - name: Check aggregate pipeline status
         env:
+          REQUIRED_JOBS: health
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}

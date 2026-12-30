@@ -206,3 +206,21 @@ def test_find_files_prunes_ignored_trees(tmp_path, monkeypatch) -> None:
         tmp_path / "source.py"
     ]
     assert visited == [tmp_path]
+
+
+@pytest.mark.parametrize(
+    "n",
+    [
+        0,
+        module.WARN_LINES,
+        module.WARN_LINES + 1,
+        module.MAX_LINES,
+        module.MAX_LINES + 1,
+    ],
+)
+@pytest.mark.parametrize("terminated", [True, False])
+def test_physical_lines(tmp_path, n, terminated):
+    source = tmp_path / "edge.py"
+    content = "pass\n" * n
+    source.write_text(content if terminated else content.rstrip("\n"))
+    assert module.count_lines(source) == n
