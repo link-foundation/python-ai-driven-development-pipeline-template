@@ -18,21 +18,23 @@
 # PREFLIGHT_MODE:
 #   release -- push to main / manual instant release. A refused credential
 #              fails the run here, before the publishing job spends a minute.
-#   report  -- pull requests, where a fork legitimately has no publishing
-#              secrets. The same probes run and annotate, but never block.
+#   report  -- advisory diagnostics for local use. PRs only run fixtures.
 #
 # Rules each caller depends on (each is a defect if dropped):
 #   1. Report every failure, not the first -- no probe aborts the script.
 #   2. Report `unknown`, never a guess: a timeout or a 429 has not said the
-#      credential is broken. But a release-mode run that verified nothing is
-#      not a pass.
+#      credential is broken. Every configured target must pass in release mode.
 #   3. Probe with a write, not a login.
 #
 # No set -e on purpose: rule 1 means one failed probe must not hide the rest.
 
 set -u
 
-MODE="${PREFLIGHT_MODE:-report}"
+MODE="${PREFLIGHT_MODE-report}"
+case "$MODE" in
+  release|report) ;;
+  *) echo 'Invalid PREFLIGHT_MODE: expected release or report' >&2; exit 2 ;;
+esac
 PYPI_API="${PYPI_API:-https://pypi.org}"
 DOCKER_REGISTRY="${DOCKER_REGISTRY:-https://registry-1.docker.io}"
 DOCKER_AUTH="${DOCKER_AUTH:-https://auth.docker.io}"
@@ -67,7 +69,7 @@ unknown() {
 # callers treat as unknown.
 http() {
   local body
-  body=$(curl -sS --max-time "$CURL_TIMEOUT" -o - -w "${NEWLINE}%{http_code}" "$@" 2>/dev/null)
+  body=$(curl -sS --max-time "$CURL_TIMEOUT" -o - -w "${NEWLINE}%{http_code}" "$@" 2>/dev/null) || return 1
   printf '%s\n%s' "${body%"${NEWLINE}"*}" "${body##*"$NEWLINE"}"
 }
 
@@ -255,25 +257,53 @@ check_docker_hub() {
     return 0
   fi
 
-  local headers status location
-  headers=$(curl -sS --max-time "$CURL_TIMEOUT" -D - -o /dev/null \
-    -X POST -H "Authorization: Bearer $registry_token" \
-    "$DOCKER_REGISTRY/v2/${image}/blobs/uploads/" 2>/dev/null)
-  if [ -z "$headers" ]; then
+  local headers status location upload cleanup deleted parsed
+  upload="$DOCKER_REGISTRY/v2/${image}/blobs/uploads/"
+  if ! headers=$(curl -sS --max-time "$CURL_TIMEOUT" -D - -o /dev/null \
+    -X POST -H "Authorization: Bearer $registry_token" "$upload" 2>/dev/null); then
     unknown 'the Docker Hub registry was unreachable during the write probe'
     return 0
   fi
-  status=$(printf '%s\n' "$headers" | awk 'NR==1{gsub(/\r/,"");print $2}')
-  location=$(printf '%s\n' "$headers" | awk 'tolower($1)=="location:"{gsub(/\r/,"");print $2; exit}')
-
+  # Discard proxy and interim responses. Only send credentials to a unique
+  # session directly below this repository's upload endpoint.
+  parsed=$(printf '%s\n' "$headers" | python3 -c '
+import re, sys
+from urllib.parse import urljoin, urlsplit
+base = urlsplit(sys.argv[1])
+status = ""
+locations = []
+for line in sys.stdin:
+    if line.startswith("HTTP/"):
+        match = re.fullmatch(r"HTTP/[\d.]+ (\d{3})(?: .*)?", line.strip())
+        status = match[1] if match else ""
+        locations = []
+    elif line.lower().startswith("location:"):
+        locations.append(line.partition(":")[2].strip(" \t\r\n"))
+print(status)
+if len(locations) == 1:
+    try:
+        target = urlsplit(urljoin(base.geturl(), locations[0]))
+    except ValueError:
+        sys.exit()
+    if (target.scheme == base.scheme and target.netloc == base.netloc
+        and not target.fragment and re.fullmatch(re.escape(base.path) + r"[A-Za-z0-9_-][A-Za-z0-9_.~-]*", target.path)
+        and not re.search(r"[\x00-\x20\\]", locations[0])):
+        print(target.geturl())
+' "$upload")
+  status="${parsed%%"$NEWLINE"*}"
+  location=""
+  if [[ "$parsed" == *"$NEWLINE"* ]]; then
+    location="${parsed#*"$NEWLINE"}"
+  fi
   case "$status" in
     202)
-      # Cancel the opened upload session so nothing is stored.
-      if [ -n "$location" ]; then
-        curl -sS --max-time "$CURL_TIMEOUT" -o /dev/null -X DELETE \
-          -H "Authorization: Bearer $registry_token" "$location" 2>/dev/null || true
+      cleanup="cleanup unconfirmed"
+      if [ -n "$location" ] && deleted=$(curl -sS --globoff --max-time "$CURL_TIMEOUT" -o /dev/null \
+        -w '%{http_code}' -X DELETE -H "Authorization: Bearer $registry_token" "$location" 2>/dev/null) &&
+        [ "$deleted" = 204 ]; then
+        cleanup="upload session cancelled"
       fi
-      ok "Docker Hub accepted a blob-upload write for ${image} (202; upload session cancelled)"
+      ok "Docker Hub accepted a blob-upload write for ${image} (202; $cleanup)"
       ;;
     401 | 403)
       bad "Docker Hub refused the write for ${image} (${status}) -- the token cannot push this repository; the login the publishing jobs run would still have succeeded"
@@ -338,19 +368,20 @@ if [ "$n_fail" -gt 0 ]; then
   exit 0
 fi
 
-if [ "$verified" -eq 0 ]; then
-  # Rule 2, second half: every probe came back unknown (or there was nothing
-  # to probe). That is not a pass in release mode -- a release would run on
-  # pure hope.
+if [ "$n_unknown" -gt 0 ] || [ "$verified" -eq 0 ]; then
   if [ "$MODE" = 'release' ]; then
     emit_annotations warning "$unknowns"
     append_summary unverified
+    if [ "$verified" -gt 0 ]; then
+      echo "::error::release-preflight: required credential unverified, retry the probe"
+      exit 1
+    fi
     printf '::error::release-preflight: verified nothing (%d unknown) -- refusing to release on an unproven credential set\n' "$n_unknown"
     exit 1
   fi
   emit_annotations warning "$unknowns"
   append_summary unverified
-  printf 'Report mode: nothing was verified -- advisory only.\n'
+  printf 'Report mode: verification incomplete -- advisory only.\n'
   exit 0
 fi
 

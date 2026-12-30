@@ -7,7 +7,7 @@ and outputs the results for use in GitHub Actions workflow conditions.
 
 Key behavior:
 - For PRs: compares PR head against base branch
-- For pushes: compares HEAD against the previous tip (or HEAD^ locally)
+- For pushes: compares HEAD against the last validated ancestor or previous tip (or HEAD^ locally)
 - Excludes certain folders and file types from "code changes" detection
 
 Excluded from code changes (don't require changelog fragments):
@@ -34,9 +34,16 @@ Outputs (written to GITHUB_OUTPUT):
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import subprocess
 import sys
+
+if __package__:
+    from .github_cli import run_gh
+else:
+    from github_cli import run_gh
 
 EXCLUDED_FOLDERS = (
     "changelog.d/",
@@ -61,10 +68,74 @@ def set_output(name: str, value: str) -> None:
     print(f"{name}={value}")
 
 
+MARKER = re.compile(
+    rb"# \.gitkeep file auto-generated at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z "
+    rb"for PR creation at branch [^\s]+ for issue https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9]\d*\n?"
+)
+
+
+def placeholder(mode, oid):
+    if mode == b"000000":
+        return True
+    if mode != b"100644" or int(git("cat-file", "-s", oid)) > 1024:
+        return False
+    content = git("cat-file", "blob", oid)
+    return not content or bool(MARKER.fullmatch(content))
+
+
+def changed_paths(output):
+    records = iter(output.removesuffix(b"\0").split(b"\0") if output else [])
+    paths = []
+    for header in records:
+        old, new, left, right, _ = header.removeprefix(b":").split()
+        path = os.fsdecode(next(records))
+        if (
+            path.split("/")[-1] == ".gitkeep"
+            and placeholder(old, left)
+            and placeholder(new, right)
+        ):
+            continue
+        paths.append(path)
+    return paths
+
+
+def validated_base(before):
+    """Never narrow a push to a newer or unrelated successful run."""
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not repo or not os.environ.get("GH_TOKEN"):
+        return before
+    endpoint = f"repos/{repo}/actions/workflows/release.yml/runs?branch=main&event=push&status=success&per_page=100"
+    try:
+        for page in range(1, 11):
+            result = run_gh(["api", f"{endpoint}&page={page}"], mode="read")
+            result.check_returncode()
+            data = json.loads(result.stdout)
+            runs = data["workflow_runs"]
+            for run in runs:
+                sha = run["head_sha"]
+                if (
+                    run.get("event") == "push"
+                    and run.get("head_branch") == "main"
+                    and run.get("conclusion") == "success"
+                    and re.fullmatch("[a-f0-9]{40}", sha)
+                    and subprocess.run(
+                        ["git", "merge-base", "--is-ancestor", sha, before],
+                        stderr=subprocess.DEVNULL,
+                    ).returncode
+                    == 0
+                ):
+                    return sha
+            if not runs or page * 100 >= data["total_count"]:
+                break
+    except KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError:
+        print("Cannot read validated history. Using the complete push range.")
+    return before
+
+
 def get_changed_files() -> list[str]:
     """Get the complete changed-file set or propagate the Git failure."""
     # Count both the deletion and addition when a path crosses a gate boundary.
-    diff = ("diff", "--no-renames", "--name-only", "-z")
+    diff = ("diff", "--no-renames", "--raw", "--no-abbrev", "-z")
     if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
         base = os.environ.get("GITHUB_BASE_SHA")
         head = os.environ.get("GITHUB_HEAD_SHA")
@@ -87,15 +158,34 @@ def get_changed_files() -> list[str]:
         headers = git("cat-file", "commit", "HEAD").split(b"\n\n", 1)[0]
         has_parent = any(line.startswith(b"parent ") for line in headers.splitlines())
         if before and before != "0" * 40:
+            before = validated_base(before)
             print(f"Comparing push: {before} to HEAD")
             output = git(*diff, before, "HEAD", "--")
         elif before or not has_parent:
             print("Listing the initial source tree at HEAD")
-            output = git("ls-tree", "--name-only", "-r", "-z", "HEAD")
+            output = (
+                git(
+                    "diff-tree",
+                    "--root",
+                    "--no-commit-id",
+                    "-r",
+                    "--no-abbrev",
+                    "--raw",
+                    "-z",
+                    "HEAD",
+                )
+                if not has_parent
+                else git(
+                    *diff,
+                    git("hash-object", "-t", "tree", "/dev/null").strip(),
+                    "HEAD",
+                    "--",
+                )
+            )
         else:
             print("Comparing HEAD^ to HEAD")
             output = git(*diff, "HEAD^", "HEAD", "--")
-    return [os.fsdecode(path) for path in output.split(b"\0") if path]
+    return changed_paths(output)
 
 
 def is_excluded_from_code_changes(file_path: str) -> bool:

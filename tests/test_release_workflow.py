@@ -363,6 +363,11 @@ def test_release_preflight_gates_every_publishing_job() -> None:
     workflow = read_workflow("release.yml")
     preflight = workflow_job_block(workflow, "release-preflight")
 
+    assert (
+        "github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+        in preflight
+    )
+    assert "PREFLIGHT_MODE: release" in preflight
     assert "bash scripts/preflight-credentials.sh" in preflight
     assert "timeout-minutes: 5" in preflight
     # The PyPI probe mints a trusted-publishing upload token, which needs OIDC.
@@ -492,8 +497,8 @@ def test_release_workflow_publishes_multi_arch_docker_images() -> None:
     assert '--tag "${IMAGE}:latest"' in publish
     assert '--tag "${IMAGE}:${VERSION}"' in publish
     assert "docker buildx imagetools inspect" in publish
-    assert 'grep -q "linux/amd64"' in publish
-    assert 'grep -q "linux/arm64"' in publish
+    assert "inspect --raw" in publish
+    assert 'for tag in "$VERSION" latest' in publish
     assert "docker/setup-qemu-action" not in workflow
 
 

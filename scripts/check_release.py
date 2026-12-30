@@ -20,6 +20,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from packaging.utils import (
+    canonicalize_name,
+    parse_sdist_filename,
+    parse_wheel_filename,
+)
+from packaging.version import Version
 from read_manifest import read_field
 from release_naming import build_release_tag, detect_python_layout
 
@@ -85,9 +91,52 @@ def artifact_exists(status: int, label: str) -> bool:
     raise ReleaseError(message)
 
 
+def validate_pypi(payload, package_name, version):
+    """Require an installable distribution for the requested normalized identity."""
+    name = canonicalize_name(package_name)
+    wanted = Version(version)
+    try:
+        info = payload["info"]
+        files = payload["urls"]
+        if (
+            canonicalize_name(info["name"]) == name
+            and Version(info["version"]) == wanted
+            and isinstance(files, list)
+        ):
+            for item in files:
+                if not isinstance(item, dict) or item.get("yanked", False) is not False:
+                    continue
+                filename = item.get("filename")
+                url = item.get("url")
+                if not (
+                    isinstance(filename, str)
+                    and isinstance(url, str)
+                    and url.startswith("https://files.pythonhosted.org/")
+                    and url.endswith("/" + filename)
+                ):
+                    continue
+                try:
+                    parse = (
+                        parse_wheel_filename
+                        if filename.endswith(".whl")
+                        else parse_sdist_filename
+                    )
+                    if parse(filename)[:2] == (name, wanted):
+                        return
+                except ValueError:
+                    continue
+    except KeyError, TypeError, ValueError, AttributeError:
+        pass
+    raise ReleaseError(
+        f"Invalid or conflicting PyPI receipt for {package_name}=={version}"
+    )
+
+
 def pypi_release_exists(package_name: str, version: str) -> bool:
     """Check the exact package version rather than a tag or version substring."""
-    status, _ = request_json(pypi_url(package_name, version))
+    status, payload = request_json(pypi_url(package_name, version))
+    if status == 200:
+        validate_pypi(payload, package_name, version)
     return artifact_exists(status, f"{package_name}=={version} on PyPI")
 
 
@@ -97,17 +146,30 @@ def get_github_release(repository: str, tag: str) -> dict | None:
     url = f"https://api.github.com/repos/{repository_path}/releases/tags/{quote(tag, safe='')}"
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     status, payload = request_json(url, token=token)
-    return payload if artifact_exists(status, f"GitHub release {tag}") else None
+    if not artifact_exists(status, f"GitHub release {tag}"):
+        return None
+    validate_github(payload, tag)
+    return payload
+
+
+def validate_github(release, tag):
+    if (
+        not isinstance(release, dict)
+        or release.get("tag_name") != tag
+        or any(
+            not isinstance(release.get(key), bool) for key in ("draft", "prerelease")
+        )
+    ):
+        raise ReleaseError(f"Invalid GitHub release receipt for {tag}")
 
 
 def github_release_exists(repository: str, tag: str) -> bool:
     """Check a published GitHub release, independently of whether its tag exists."""
     release = get_github_release(repository, tag)
-    return (
-        release is not None
-        and not release.get("draft", False)
-        and not release.get("prerelease", False)
-    )
+    if release is None:
+        return False
+    validate_github(release, tag)
+    return not release["draft"] and not release["prerelease"]
 
 
 def check_release(repository_root: Path, repository: str) -> dict[str, str]:
@@ -159,13 +221,14 @@ def wait_for_pypi(
     last_error = "version not visible"
     while (remaining := deadline - time.monotonic()) > 0:
         try:
-            status, _ = request_json(
+            status, payload = request_json(
                 url, timeout=min(REQUEST_TIMEOUT_SECONDS, remaining)
             )
         except ReleaseError as error:
             last_error = str(error)
         else:
             if status == 200:
+                validate_pypi(payload, package_name, version)
                 print(f"PyPI now serves {package_name}=={version}")
                 return
             last_error = f"HTTP {status}"

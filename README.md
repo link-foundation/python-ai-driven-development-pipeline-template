@@ -319,15 +319,18 @@ PyPI preflight exchanges an OIDC token before publishing. A missing trusted
 publisher fails with the owner, repository, workflow, blank environment, and the
 appropriate existing-project or pending-publisher settings URL. Rename
 `[project].name` first if the template's `my-package` project is not yours.
-Rate limits and inconclusive token errors remain unknown. PR probes report
-credential problems as advisory because forks may not have publishing secrets.
+Only main pushes and manual releases on main run live probes. An inconclusive
+response from any configured registry blocks publication. Pull requests use
+offline fixtures. Docker cleanup requires a unique session URL on the registry
+and a successful DELETE. The workflow verifies both image tags after publishing.
 
 Both automatic and manual releases wait up to ten minutes for the exact PyPI
 version to appear before running the installation smoke test. A timeout explains
 that the upload step succeeded and the release can be retried safely. A tag by
 itself does not satisfy the release gate. Published GitHub releases are preserved;
 an existing draft is published when recovery reaches that step. Root packages
-use `v` tags; packages under `python/` use `py_v` tags.
+use `v` tags. Packages under `python/` use `py_v` tags. Release creation targets
+the packaged commit and checks the resolved tag against that commit.
 
 For local propagation diagnostics, enable optional retry tracing:
 
@@ -337,8 +340,10 @@ python scripts/check_release.py wait --package-name my-package --version 0.1.0 -
 
 Every checkout inherits Git's `init.defaultBranch=main` configuration. Workflow
 shell steps receive layout and release values through environment variables.
-The workflow audit uses one pinned zizmor version at low confidence, and the
-secretlint CLI and preset have matching exact versions. CodeQL excludes
+Both workflow audits use the same pinned zizmor action and CLI. The pedantic
+pass checks high-confidence, high-severity findings. Scheduled audits compare
+the locked Secretlint CLI, core and source creator with registry releases.
+CodeQL checks the stored analysis for each upload and excludes
 `experiments/` and `python/experiments/` while retaining shipped code and workflows.
 Lychee limits `github.com` to two simultaneous requests with a one-second request
 interval. Its commented `.lycheeignore` starts empty; transient 429/5xx responses

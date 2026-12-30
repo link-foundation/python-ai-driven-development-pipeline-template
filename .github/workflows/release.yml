@@ -42,6 +42,9 @@ jobs:
   # === DETECT CHANGES - determines which jobs should run ===
   detect-changes:
     name: Detect Changes
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     concurrency:
@@ -94,6 +97,7 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GITHUB_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           GITHUB_BEFORE_SHA: ${{ github.event.before }}
         run: python "$PYTHON_ROOT/scripts/detect_code_changes.py"
 
@@ -286,10 +290,9 @@ jobs:
   # a login proves authentication, not authorisation -- so the preflight
   # attempts a write (PyPI trusted-publishing token mint, Docker Hub
   # blob-upload session) and refuses to release if a credential is refused.
-  # In report mode (pull requests -- a fork has no publishing secrets) the
-  # same probes annotate without blocking, which is why the publishing jobs
-  # gate on `result == 'success'` rather than on the run being green.
+  # Keep live credentials on trusted publication events. PR tests use fixtures.
   release-preflight:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     name: Release Preflight (credentials)
     concurrency:
       group: check-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.ref) || (github.event_name == 'push' && github.sha) || github.run_id }}-release-preflight
@@ -308,15 +311,7 @@ jobs:
 
       - name: Probe every release credential
         env:
-          # Expressions have no ternary operator; this idiom is safe because
-          # both branch values are non-empty string literals.
-          PREFLIGHT_MODE: >-
-            ${{
-              (
-                (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-                github.event_name == 'workflow_dispatch'
-              ) && 'release' || 'report'
-            }}
+          PREFLIGHT_MODE: release
           DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -402,7 +397,14 @@ jobs:
         if: env.CODECOV_TOKEN == ''
         run: echo "::notice::Skipping Codecov upload because CODECOV_TOKEN is not configured"
 
+      - name: Pin Codecov uploader signer
+        if: env.CODECOV_TOKEN != ''
+        id: signer
+        run: bash "$PYTHON_ROOT/scripts/prepare-codecov-signer.sh"
+
       - name: Upload coverage to Codecov
+        env:
+          GNUPGHOME: ${{ steps.signer.outputs.home }}
         if: env.CODECOV_TOKEN != ''
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1 @ 2026-11-14
         with:
@@ -1048,9 +1050,26 @@ jobs:
           IMAGE: ${{ needs.docker-publish-config.outputs.image }}
           VERSION: ${{ needs.docker-publish-config.outputs.version }}
         run: |
-          MANIFEST=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}")
-          grep -q "linux/amd64" <<< "$MANIFEST"
-          grep -q "linux/arm64" <<< "$MANIFEST"
+          set -eo pipefail
+          for tag in "$VERSION" latest; do
+            docker buildx imagetools inspect --raw "$IMAGE:$tag" | jq -es '
+              length == 1 and (.[0] |
+                .schemaVersion == 2 and (has("artifactType") | not) and
+                ((has("mediaType") | not) or
+                 .mediaType == "application/vnd.oci.image.index.v1+json" or
+                 .mediaType == "application/vnd.docker.distribution.manifest.list.v2+json") and
+                (.manifests | type == "array") and
+                (.manifests | map(select(
+                  (.mediaType == "application/vnd.oci.image.manifest.v1+json" or
+                   .mediaType == "application/vnd.docker.distribution.manifest.v2+json") and
+                  (has("artifactType") | not) and
+                  .annotations["vnd.docker.reference.type"] != "attestation-manifest" and
+                  (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))
+                )) | group_by(.digest) |
+                map(map([.platform.os, .platform.architecture]) | unique | select(length == 1) | .[0]) |
+                index([["linux","amd64"]]) != null and index([["linux","arm64"]]) != null))
+            '
+          done
 
   # A job killed by timeout-minutes concludes "cancelled", not "failure".
   # Observe every other job so that state cannot silently hide a broken run.
@@ -1071,7 +1090,15 @@ jobs:
       - name: Fail the run when a required job was cancelled or failed
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          REQUIRED_JOBS: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dependency-audit pre-commit lint test build validate-docs' || 'dependency-audit pre-commit' }}
+          REQUIRED_JOBS: >-
+            ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dependency-audit pre-commit lint test build validate-docs' || 'dependency-audit pre-commit' }}
+            ${{ github.event_name != 'workflow_dispatch' && 'detect-changes' || '' }}
+            ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.any-code-changed == 'true' && 'lint test build changelog docker-build' || '' }}
+            ${{ needs.detect-changes.outputs.docs-changed == 'true' && 'validate-docs' || '' }}
+            ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'release-preflight auto-release' || '' }}
+            ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && 'release-preflight manual-release' || '' }}
+            ${{ (needs.auto-release.outputs.released == 'true' || needs.manual-release.outputs.released == 'true') && 'docker-publish-config' || '' }}
+            ${{ needs.docker-publish-config.outputs.enabled == 'true' && 'docker-publish-build docker-publish' || '' }}
           RUN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}
         run: bash scripts/check-pipeline-status.sh

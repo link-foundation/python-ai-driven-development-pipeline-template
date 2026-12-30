@@ -25,7 +25,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from check_release import get_github_release  # noqa: E402
+from check_release import ReleaseError, get_github_release, request_json  # noqa: E402
 from release_naming import (  # noqa: E402
     PYPROJECT_FILE,
     PythonLayout,
@@ -180,6 +180,35 @@ def cap_release_notes(
     return f"{preserved_notes}{notice}"
 
 
+def packaged_commit():
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+
+def verify_tag(repository, tag, commit, *, allow_missing=False):
+    """Peel annotated tags using bounded Git data responses."""
+    from urllib.parse import quote
+
+    root = f"https://api.github.com/repos/{repository}/git"
+    token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+    status, data = request_json(f"{root}/ref/tags/{quote(tag, safe='')}", token=token)
+    if allow_missing and status == 404:
+        return
+    for _ in range(10):
+        obj = data.get("object")
+        if status != 200 or not isinstance(obj, dict):
+            break
+        if obj.get("type") == "commit" and obj.get("sha") == commit:
+            return
+        if obj.get("type") != "tag" or not re.fullmatch(
+            "[0-9a-f]{40}", obj.get("sha", "")
+        ):
+            break
+        status, data = request_json(f"{root}/tags/{obj['sha']}", token=token)
+    raise ReleaseError(
+        f"Cannot verify tag {tag} at packaged commit {commit} (HTTP {status})"
+    )
+
+
 def create_release(
     version: str,
     repository: str,
@@ -190,7 +219,11 @@ def create_release(
 ) -> None:
     """Create or publish a draft release, preserving an already published release."""
     tag = build_release_tag(version, multi_language)
+    commit = packaged_commit()
     existing = get_github_release(repository, tag)
+    verify_tag(
+        repository, tag, commit, allow_missing=existing is None or existing.get("draft")
+    )
     if existing is not None and not existing.get("draft", False):
         if existing.get("prerelease") and not prerelease:
             run_command(
@@ -204,6 +237,7 @@ def create_release(
                     "--prerelease=false",
                 ]
             )
+            verify_tag(repository, tag, commit)
             return
         print(f"GitHub release {tag} already exists; keeping the published release")
         return
@@ -232,6 +266,8 @@ def create_release(
         tag,
         "--repo",
         repository,
+        "--target",
+        commit,
         "--title",
         title,
         "--notes",
@@ -247,6 +283,7 @@ def create_release(
         cmd.append("--prerelease=false")
 
     run_command(cmd)
+    verify_tag(repository, tag, commit)
     print(f"\n✅ GitHub release {tag} created successfully!")
 
 
