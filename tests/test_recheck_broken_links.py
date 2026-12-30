@@ -14,6 +14,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 from scripts import recheck_broken_links as module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -370,8 +372,11 @@ def test_recheck_step_recovers_only_healthy_urls_and_never_reasks_a_404(
         server.server_close()
 
 
+@pytest.mark.parametrize(("count", "entries"), [(1, 1), (2, 2), (2, 1)])
 def test_releases_the_gate_only_when_every_unanswered_link_recovered(
     tmp_path: Path,
+    count: int,
+    entries: int,
 ) -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _get_handler({}, status=200))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -380,7 +385,8 @@ def test_releases_the_gate_only_when_every_unanswered_link_recovered(
         base = f"http://127.0.0.1:{server.server_address[1]}"
         report = tmp_path / "out.md"
         report.write_text(
-            f"| Total | 2 |\n| Timeouts | 2 |\n- [TIMEOUT] <{base}/slow> | Timeout\n- [TIMEOUT] <{base}/slow> | Timeout\n",
+            f"| Total | {count} |\n| Timeouts | {count} |\n"
+            + f"- [TIMEOUT] <{base}/slow> | Timeout\n" * entries,
             encoding="utf-8",
         )
         recovered_path = tmp_path / "recovered.txt"
@@ -397,7 +403,11 @@ def test_releases_the_gate_only_when_every_unanswered_link_recovered(
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "all_recovered=true" in output_path.read_text(encoding="utf-8")
+        if count != entries:
+            assert not output_path.exists()
+            assert not recovered_path.exists()
+        else:
+            assert "all_recovered=true" in output_path.read_text(encoding="utf-8")
     finally:
         server.shutdown()
         server.server_close()
