@@ -10,13 +10,22 @@ from scripts import rerun_unacquired as recovery
 from tests.workflow_budgets import read_yaml
 from tests.workflow_helpers import WORKFLOWS
 
-RUN = {"id": 123, "run_attempt": 1, "conclusion": "failure"}
+RUN = {
+    "workflow_id": 42,
+    "head_sha": "abc",
+    "head_branch": "main",
+    "event": "push",
+    "id": 123,
+    "run_attempt": 1,
+    "conclusion": "failure",
+}
 ENDPOINT = "repos/owner/repo/actions/runs/123"
 
 
 def job(name, check_id, *, conclusion="failure", runner="", steps=None):
     return {
         "name": name,
+        "id": check_id,
         "check_run_url": f"https://api.github.com/check-runs/{check_id}",
         "conclusion": conclusion,
         "runner_name": runner,
@@ -62,9 +71,20 @@ def test_only_confirmed_unacquired_jobs_are_rerun(
     should_rerun,
 ):
     test_jobs = [job("Test (Python 3.15)", 1, conclusion="cancelled")]
-    gate = job("Pipeline Status", 2, runner="runner", steps=[{"conclusion": "failure"}])
+    gate = job(
+        "Pipeline Status",
+        2,
+        runner="runner",
+        steps=[{"name": "Check aggregate pipeline status", "conclusion": "failure"}],
+    )
     job_pages = [{"jobs": test_jobs}, {"jobs": [gate, *([extra] if extra else [])]}]
+    for page in job_pages:
+        page["total_count"] = 2 + int(extra is not None)
     replies = {
+        "repos/owner/repo/branches/main": {"commit": {"sha": RUN["head_sha"]}},
+        "repos/owner/repo/actions/workflows/42/runs?branch=main&event=push&per_page=1": {
+            "workflow_runs": [RUN]
+        },
         f"{ENDPOINT}/attempts/1/jobs?per_page=100": job_pages,
         f"{ENDPOINT}": {"status": "completed", "run_attempt": current_attempt},
         "repos/owner/repo/check-runs/1/annotations?per_page=100": [
@@ -79,7 +99,7 @@ def test_only_confirmed_unacquired_jobs_are_rerun(
         "repos/owner/repo/check-runs/2/annotations?per_page=100": [
             [
                 {
-                    "message": "Test (Python 3.15). No supersede accounts for these cancellations"
+                    "message": "test. No supersede accounts for these cancellations (see the reasons above)."
                 }
             ]
         ]
@@ -138,3 +158,83 @@ def test_recovery_workflow_checks_out_only_trusted_default_branch():
         "ref": "${{ github.sha }}",
         "persist-credentials": False,
     }
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [dict(total_count=2, jobs=[dict(id=1)])],
+        [dict(total_count=2, jobs=[dict(id=1), dict(id=1)])],
+        [
+            dict(total_count=1, jobs=[dict(id=1)]),
+            dict(total_count=2, jobs=[dict(id=2)]),
+        ],
+    ],
+)
+def test_partial_job_pages(pages):
+    assert not recovery.complete_jobs(pages)
+
+
+@pytest.mark.parametrize(
+    "rows", [[], [RUN | dict(id=124)], [RUN | dict(head_sha="old")]]
+)
+def test_superseded(monkeypatch, rows):
+    monkeypatch.setattr(recovery, "github_json", lambda _: dict(workflow_runs=rows))
+    assert not recovery.newest_run("repo", RUN)
+
+
+def test_runner_evidence(monkeypatch, capsys):
+    test = job("Test (Python 3.15)", 1)
+    messages = [recovery.UNACQUIRED_MESSAGE]
+    monkeypatch.setattr(
+        recovery, "annotation_messages", lambda _, j: j.get("annotations", messages)
+    )
+    assert not recovery.allocation_failures("repo", [test | dict(runner_id=42)])
+    failed = dict(name="Check aggregate pipeline status", conclusion="failure")
+    checkout = failed | dict(name="checkout")
+    gate = job("Pipeline Status", 2, runner="runner") | dict(
+        annotations=["Failed jobs: test"]
+    )
+    for steps in ([checkout], [failed, checkout], [failed]):
+        assert bool(
+            recovery.allocation_failures("repo", [test, gate | dict(steps=steps)])
+        ) == (steps == [failed])
+    assert not recovery.allocation_failures(
+        "repo",
+        [test, gate | dict(steps=[failed], annotations=["other Failed jobs: test"])],
+    )
+    assigned = test | dict(
+        runner_id=42,
+        runner_name="GitHub Actions 42",
+        runner_group_name="GitHub Actions",
+        conclusion="cancelled",
+    )
+    assert not recovery.allocation_failures("repo", [assigned])
+    messages[:] = ["The job has exceeded the maximum execution time of 30m0s"]
+    assert recovery.allocation_failures("repo", [assigned])
+    assert "Assigned hosted runner timeout" in capsys.readouterr().out
+    for other in [
+        dict(name="Publish"),
+        dict(steps=[failed]),
+        dict(runner_group_name="self-hosted"),
+    ]:
+        assert not recovery.allocation_failures("repo", [assigned | other])
+
+
+def test_branch_advanced_before_next_run(monkeypatch):
+    cli = Mock()
+    monkeypatch.setattr(recovery, "run_gh", cli)
+    monkeypatch.setattr(
+        recovery,
+        "github_json",
+        Mock(
+            side_effect=[
+                [dict(total_count=1, jobs=[job("Test", 1)])],
+                [[dict(message=recovery.UNACQUIRED_MESSAGE)]],
+                dict(workflow_runs=[RUN]),
+                dict(commit=dict(sha="newer")),
+            ]
+        ),
+    )
+    recovery.rerun("owner/repo", RUN)
+    cli.assert_not_called()
