@@ -41,7 +41,7 @@ jobs:
   pipeline-status:
     name: Pipeline Status
     needs: [rerun]
-    if: always() && needs.rerun.result != 'skipped'
+    if: always() && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -53,6 +53,7 @@ jobs:
 
       - name: Check recovery job status
         env:
+          REQUIRED_JOBS: rerun
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}

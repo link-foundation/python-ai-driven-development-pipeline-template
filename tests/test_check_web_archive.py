@@ -95,7 +95,9 @@ def test_archive_advice_preserves_live_failure(
     tmp_path, monkeypatch, capsys, payload, message, all_archived
 ) -> None:
     report = tmp_path / "out.md"
-    report.write_text("* [404] <https://example.com/path(part).> | Broken\n")
+    report.write_text(
+        "| Total | 1 |\n| Errors | 1 |\n* [404] <https://example.com/path(part).> | Broken\n"
+    )
     monkeypatch.setenv("LYCHEE_OUTPUT", str(report))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
 
@@ -138,7 +140,7 @@ def test_main_treats_a_recheck_recovered_url_as_not_broken(
     """The archive pass must pass cleanly when the re-check recovered every URL."""
     report = tmp_path / "out.md"
     report.write_text(
-        "- [ERROR] <https://recovered.example/reset> | Connection reset by peer\n",
+        "| Total | 1 |\n| Errors | 1 |\n- [ERROR] <https://recovered.example/reset> | Connection reset by peer\n",
         encoding="utf-8",
     )
     recovered = tmp_path / "recovered.txt"
@@ -192,3 +194,14 @@ def test_failed_checker_requires_readable_report(
     assert "all_archived=true" not in result.stdout
     assert "all_archived=false" in outputs.read_text()
     assert "::error::" in result.stdout
+
+
+@pytest.mark.parametrize("code,count", [("2", 2), ("0", 1), ("1", 1)])
+def test_truncated_or_inconsistent_report(code, count):
+    from scripts.lychee_report import validate_report
+
+    with pytest.raises(ValueError):
+        validate_report(
+            f"| Total | 2 |\n| Errors | {count} |\n- [503] <https://example.com> | cached",
+            code,
+        )

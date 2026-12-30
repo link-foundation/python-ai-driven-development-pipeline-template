@@ -113,6 +113,7 @@ jobs:
         run: python scripts/recheck_broken_links.py
         env:
           LYCHEE_OUTPUT: lychee/out.md
+          LYCHEE_EXIT_CODE: ${{ steps.lychee.outputs.exit_code }}
           RECOVERED_OUTPUT: lychee/recovered.txt
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -184,6 +185,7 @@ jobs:
 
       - name: Check aggregate pipeline status
         env:
+          REQUIRED_JOBS: link-checker
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}

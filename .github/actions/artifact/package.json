@@ -9,11 +9,11 @@
   "dependencies": {
     "@actions/artifact": "6.3.1",
     "@actions/core": "3.0.1",
-    "minimatch": "11.0.10"
+    "minimatch": "11.0.31"
   },
   "devDependencies": {
     "@vercel/ncc": "0.45.0",
-    "secretlint": "14.0.1"
+    "secretlint": "15.5.0"
   },
   "overrides": {
     "archiver-utils": {

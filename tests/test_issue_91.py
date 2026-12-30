@@ -59,6 +59,7 @@ def test_final_failure_prevents_releasing_gate(tmp_path: Path) -> None:
         healthy = f"http://127.0.0.1:{server.server_port}/healthy"
         report = tmp_path / "out.md"
         report.write_text(
+            "| Total | 2 |\n| Errors | 2 |\n"
             f"* [503] <{healthy}> | Error (cached)\n"
             "* [404] <https://example.com/gone> | Not Found\n"
         )
@@ -232,7 +233,10 @@ def test_persistent_outage_stays_broken_with_capped_backoff(monkeypatch) -> None
 
 def test_recovered_transient_duplicates_release_gate(tmp_path, monkeypatch) -> None:
     report = tmp_path / "report"
-    report.write_text("* [503] <https://a.test> | Error (cached)\n" * 2)
+    report.write_text(
+        "| Total | 2 |\n| Errors | 2 |\n"
+        + "* [503] <https://a.test> | Error (cached)\n" * 2
+    )
     monkeypatch.setenv("LYCHEE_OUTPUT", str(report))
     monkeypatch.setenv("RECOVERED_OUTPUT", str(tmp_path / "recovered"))
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
@@ -245,6 +249,7 @@ def test_recovered_transient_duplicates_release_gate(tmp_path, monkeypatch) -> N
 def test_conflicting_final_entry_is_not_recovered(tmp_path, monkeypatch) -> None:
     report = tmp_path / "report"
     report.write_text(
+        "| Total | 2 |\n| Errors | 2 |\n"
         "* [503] <https://a.test> | Cached\n* [404] <https://a.test> | Missing\n"
     )
     recovered = tmp_path / "recovered"

@@ -50,42 +50,17 @@ exit 17
     ] * count
 
 
-def test_pedantic_audit_storage(tmp_path):
+def test_pedantic_audit_isolated_installer():
     workflow = yaml.safe_load((ROOT / ".github/workflows/workflows.yml").read_text())
-    step = next(
-        s for s in workflow["jobs"]["zizmor"]["steps"] if "pipx run" in s.get("run", "")
+    regular, pedantic = [
+        s
+        for s in workflow["jobs"]["zizmor"]["steps"]
+        if s.get("uses", "").startswith("zizmorcore/")
+    ]
+    assert regular["uses"] == pedantic["uses"]
+    assert pedantic["with"] == regular["with"] | dict(
+        inputs=".github/workflows",
+        persona="pedantic",
+        **{"min-confidence": "high", "min-severity": "high", "online-audits": True},
     )
-    pipx = tmp_path / "pipx"
-    pipx.write_text("""#!/bin/bash
-set -eu
-mkdir -p "$PIPX_HOME" "$PIPX_SHARED_LIBS" "$PIPX_BIN_DIR"
-echo finding
-exit 9
-""")
-    pipx.chmod(0o755)
-    env = {
-        **os.environ,
-        "PATH": f"{tmp_path}:{os.environ['PATH']}",
-        "PIPX_HOME": "/proc/readonly",
-        "ZIZMOR_VERSION": "1.32.0",
-    }
-    env.update(
-        {
-            k: str(v).replace("${{ runner.temp }}", str(tmp_path))
-            for k, v in step["env"].items()
-            if k != "GH_TOKEN"
-        }
-    )
-    result = subprocess.run(
-        ["bash", "-euc", step["run"]],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert result.returncode == 9
-    assert "finding" in result.stdout
-    assert (tmp_path / "zizmor-pipx/shared").is_dir()
-    assert (tmp_path / "zizmor-pipx/bin").is_dir()
+    assert pedantic["timeout-minutes"] * 60 == 240

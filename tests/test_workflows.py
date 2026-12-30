@@ -384,10 +384,10 @@ def test_workflow_audit_job_runs_zizmor() -> None:
     # run in the regular persona, so a digest-pin regression in
     # `uses: docker://` would otherwise go unnoticed.
     assert "Audit for pedantic-only high-severity findings" in job
-    assert 'pipx run "zizmor==$ZIZMOR_VERSION"' in job
-    assert "--persona pedantic" in job
-    assert "--min-severity high" in job
-    assert "--min-confidence high" in job
+    assert "pipx run" not in job
+    assert "persona: pedantic" in job
+    assert "min-severity: high" in job
+    assert "min-confidence: high" in job
     # The pedantic step owns a deadline of its own; the shared budget test
     # (test_step_deadlines_expire_before_the_job_timeout_they_sit_under) checks
     # it against the job cap.

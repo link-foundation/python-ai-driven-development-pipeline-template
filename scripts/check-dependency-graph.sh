@@ -23,7 +23,9 @@ for attempt in 1 2 3; do
       "$attempt" "$status" "$response" "$(<"$diagnostic_file")"
   fi
   if [ "$status" = 0 ] &&
-    jq -es 'length == 1 and (.[0] | type == "array")' <<<"$response" >/dev/null 2>&1; then
+    jq -es 'length == 1 and (.[0] | type == "array" and all(.[];
+      (.change_type == "added" or .change_type == "removed") and
+      all(.manifest, .ecosystem, .name, .version; type == "string")))' <<<"$response" >/dev/null 2>&1; then
     state=enabled
     break
   fi

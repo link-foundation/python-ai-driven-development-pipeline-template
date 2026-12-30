@@ -24,7 +24,7 @@ def read_pins(workflow: str) -> tuple[str, str]:
     versions = re.findall(
         r"^  ZIZMOR_VERSION: ['\"]?(\d+\.\d+\.\d+)['\"]?$", workflow, re.M
     )
-    if len(refs) != 1 or len(versions) != 1:
+    if len(set(refs)) != 1 or len(versions) != 1:
         msg = "Expected one zizmor action reference and one exact ZIZMOR_VERSION"
         raise ValueError(msg)
     return refs[0], versions[0]

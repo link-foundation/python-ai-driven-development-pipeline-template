@@ -26,7 +26,7 @@ class FakeEndpoints:
     def __init__(self) -> None:
         self.oidc_status = 200
         self.mint_status = 200
-        self.mint_body = "{}"
+        self.mint_body = json.dumps({"token": "pypi-short-lived-token"})
         self.project_status = 200
         self.auth_status = 200
         self.blob_status = 202
@@ -87,12 +87,7 @@ class FakeEndpoints:
                 if length:
                     self.rfile.read(length)
                 if self.path.startswith("/_/oidc/mint-token"):
-                    if fake.mint_status == 200:
-                        self._respond(
-                            200, json.dumps({"token": "pypi-short-lived-token"})
-                        )
-                    else:
-                        self._respond(fake.mint_status, fake.mint_body)
+                    self._respond(fake.mint_status, fake.mint_body)
                 elif "/blobs/uploads/" in self.path:
                     headers = {}
                     if fake.blob_status == 202:
@@ -375,10 +370,89 @@ def test_docker_exchange(fake_endpoints, mode, status):
             "DOCKERHUB_TOKEN": "token",
         }
     )
-    assert result.returncode == int(mode == "release" and status == 401)
+    assert result.returncode == int(mode == "release")
     assert not any("uploads" in path for _, path in fake.requests)
     if status == 401:
         for field in ("FAIL", "DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN", fake.image):
             assert field in result.stdout
     else:
         assert "UNKNOWN" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "mode,expected", [(None, 0), ("", 2), ("relase", 2), ("release", 1), ("report", 0)]
+)
+def test_mode_before_probes(mode, expected):
+    import os
+
+    env = {"PATH": os.environ["PATH"]}
+    if mode is not None:
+        env["PREFLIGHT_MODE"] = mode
+    result = subprocess.run(
+        ["bash", str(SCRIPT_PATH)], env=env, capture_output=True, timeout=5
+    )
+    assert result.returncode == expected
+    assert (b"PyPI:" in result.stdout) == (expected != 2)
+
+
+@pytest.mark.parametrize(
+    "status,fields,delete,expected",
+    [
+        (403, "", "", 1),
+        (429, "", "", 1),
+        (202, "", "", 0),
+        (202, "Location: https://other.test/id", "", 0),
+        (202, "Location: /v2/other/blobs/uploads/id", "", 0),
+        (202, "Location: first\r\nlocation: second", "", 0),
+        (202, "Location: \tid.part?state=opaque\t", "204", 0),
+        (202, "Location: id.part?state=opaque", "500", 0),
+        (202, "Location: id.part?state=opaque", "fail", 0),
+    ],
+)
+def test_final_headers(tmp_path, status, fields, delete, expected):
+    fake = tmp_path / "curl"
+    fake.write_text("""#!/bin/bash
+case "$*" in
+ *POST*) printf 'HTTP/1.1 200 Connection established\\r\\nLocation: stale\\r\\n\\r\\nHTTP/2 %s\\r\\n%s\\r\\n\\r\\n' "$STATUS" "$FIELDS";;
+ *DELETE*) echo "\u0024{!#}" >"$TRACE"; echo "$DELETE"; [[ "$DELETE" != fail ]];;
+ *) printf '{"token":"secret"}\\n200';;
+esac
+""")
+    fake.chmod(0o755)
+    import os
+
+    trace = tmp_path / "trace"
+    result = subprocess.run(
+        ["bash"],
+        input=SCRIPT_PATH.read_text().replace("\ncheck_pypi\n", "\nok fixture\n"),
+        text=True,
+        capture_output=True,
+        timeout=5,
+        env=dict(
+            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            PREFLIGHT_MODE="release",
+            STATUS=str(status),
+            FIELDS=fields,
+            DELETE=delete,
+            TRACE=str(trace),
+            DOCKERHUB_USERNAME="user",
+            DOCKERHUB_IMAGE="test/image",
+            DOCKERHUB_TOKEN="x",
+        ),
+    )
+    assert result.returncode == expected, result.stdout
+    assert trace.exists() == bool(delete)
+    if delete:
+        assert (
+            trace.read_text().strip()
+            == "https://registry-1.docker.io/v2/test/image/blobs/uploads/id.part?state=opaque"
+        )
+    assert ("upload session cancelled" in result.stdout) == (delete == "204")
+    assert "opaque" not in result.stdout + result.stderr
+
+
+def test_missing_minted_token_blocks_publication(fake_endpoints):
+    fake_endpoints.mint_body = "{}"
+    result = run_script(pypi_only_env(fake_endpoints))
+    assert result.returncode != 0
+    assert "no usable token" in result.stdout

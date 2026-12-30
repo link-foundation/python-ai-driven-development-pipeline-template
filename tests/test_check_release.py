@@ -57,7 +57,9 @@ def test_release_decision_uses_both_artifacts(
     def github_release(repository, tag):
         seen.append((repository, tag))
         return (
-            {"draft": False, "prerelease": staged} if github_exists or staged else None
+            {"tag_name": tag, "draft": False, "prerelease": staged}
+            if github_exists or staged
+            else None
         )
 
     monkeypatch.setattr(module, "get_github_release", github_release)
@@ -82,7 +84,7 @@ def test_registry_probe_does_not_treat_outages_as_absence(
 
     def request(url, **kwargs):
         urls.append(url)
-        return status, {}
+        return status, receipt()
 
     monkeypatch.setattr(module, "request_json", request)
     if expected is None:
@@ -112,7 +114,7 @@ def test_github_probe_checks_a_published_release(
     def request(url, **kwargs):
         assert url == "https://api.github.com/repos/owner/repo/releases/tags/py_v1.2.3"
         assert kwargs["token"] == "test-token"
-        return status, {"draft": draft}
+        return status, {"tag_name": "py_v1.2.3", "draft": draft, "prerelease": False}
 
     monkeypatch.setattr(module, "request_json", request)
     if expected is None:
@@ -142,7 +144,7 @@ def test_pypi_wait_survives_lag_beyond_the_old_window(module, monkeypatch) -> No
 
     def request(url, **kwargs):
         calls.append(kwargs["timeout"])
-        return (200 if now[0] >= 240 else 404), {}
+        return (200 if now[0] >= 240 else 404), receipt()
 
     monkeypatch.setattr(module, "request_json", request)
     module.wait_for_pypi("some-package", "1.2.3")
@@ -287,7 +289,7 @@ def test_wait_and_redirect_handling_with_real_local_http(module, monkeypatch) ->
             status = next(statuses)
             self.send_response(status)
             self.end_headers()
-            self.wfile.write(b"{}")
+            self.wfile.write(json.dumps(receipt("test-package")).encode())
 
         def log_message(self, *args):
             pass
@@ -321,3 +323,45 @@ def test_cli_success_writes_artifact_outputs(module, monkeypatch, tmp_path) -> N
     )
     assert module.main(["check", "--repository", "o/r"]) == 0
     assert output.read_text() == "should_release=true\ncurrent_version=1.2.3\n"
+
+
+def receipt(name="some-package"):
+    filename = name.replace("-", "_") + "-1.2.3.tar.gz"
+    return dict(
+        info=dict(name=name, version="1.2.3"),
+        urls=[
+            dict(filename=filename, url="https://files.pythonhosted.org/" + filename)
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        receipt() | dict(urls=[]),
+        receipt("other"),
+        receipt() | dict(info=dict(name="some-package", version="9")),
+        receipt() | dict(urls=[{}]),
+    ],
+)
+def test_invalid_receipt(module, monkeypatch, data):
+    monkeypatch.setattr(module, "request_json", lambda *a, **kw: (200, data))
+    for check in (module.wait_for_pypi, module.pypi_release_exists):
+        with pytest.raises(module.ReleaseError):
+            check("Some_package", "1.2.3")
+    module.validate_pypi(receipt(), "Some_package", "1.2.3.0")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        dict(tag_name="other", draft=False, prerelease=False),
+        dict(tag_name="tag", draft=0, prerelease=False),
+    ],
+)
+def test_bad_github_receipt(module, monkeypatch, data):
+    monkeypatch.setattr(module, "get_github_release", lambda *a: data)
+    with pytest.raises(module.ReleaseError):
+        module.github_release_exists("a/b", "tag")

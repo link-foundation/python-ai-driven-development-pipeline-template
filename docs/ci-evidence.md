@@ -58,10 +58,17 @@ updates, or close obsolete PRs to let Dependabot propose replacements. API error
 fail the scan. PR runs test the policy offline; the scheduled/manual scan reports
 repository health without making unrelated PRs depend on existing stale PRs.
 
-Run the same scan locally with authenticated `gh`:
+The scanner compares the generated title and branch of a multi-ecosystem
+update with the checked-out Dependabot configuration. A retired group gets a
+notice to review and close the PR. Rebase failures still block. If the config
+is missing or unreadable, the normal age threshold applies.
+
+In the matching checkout, run the scan with authenticated `gh` and the locked
+environment active. Set `GITHUB_REPOSITORY` to identify the checkout. Scanning
+a different repository with `--repo` keeps the normal age threshold.
 
 ```sh
-python scripts/check_dependabot_health.py --repo OWNER/REPO
+GITHUB_REPOSITORY=OWNER/REPO python scripts/check_dependabot_health.py
 ```
 
 The defaults can be overridden with `--max-open-days` and
@@ -91,12 +98,23 @@ is omitted), unknown levels, malformed records and malformed arrays fail the
 gate, with descriptor, location and message context. Valid note/none
 notifications remain informational. The gate also requires nonempty interpreter
 logs and rejects error diagnostics even if the SARIF invocation succeeded.
+The stored analysis for each upload must match its SARIF ID and commit and
+have an empty error field. The Python extractor uses the runner's clean site
+installation with user packages disabled and verifies gzip support first.
 Reports and interpreter logs are uploaded even when the gate
 fails. The aggregate Security status therefore observes these failures directly.
 
 The link checker accepts actual live-link recovery, but archive snapshots are
 repair suggestions. A failed checker cannot pass without usable report evidence.
-The archive helper fails closed when its report is missing or unusable.
+The scanner, retry and archive steps reconcile errors, timeouts and unknown
+results against a positive total and the scanner exit code before deduplicating
+URLs. A truncated report blocks recovery.
+
+Runner recovery checks the complete job list for the triggering attempt and
+the latest run on that workflow, event and branch. An assigned hosted runner
+with no recorded steps needs an explicit service timeout and a matching branch
+head. Only the read-only Python test is eligible for that retry. Independent
+failures in the status job block automatic retries.
 
 Manual releases carry `VALIDATED_SHA` from the workflow event through versioning
 and push recovery. The release helper accepts that commit or a direct child

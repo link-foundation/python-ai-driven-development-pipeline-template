@@ -36,9 +36,9 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 if __package__:
-    from .lychee_report import failure_entry, failure_lines
+    from .lychee_report import failure_entry, failure_lines, validate_report
 else:
-    from lychee_report import failure_entry, failure_lines
+    from lychee_report import failure_entry, failure_lines, validate_report
 
 BUDGET_SECONDS_DEFAULT = 240
 INITIAL_WAIT_MS_DEFAULT = 2000
@@ -356,7 +356,9 @@ def main() -> int:
     accept, user_agent = extract_lychee_request_options(
         WORKFLOW_PATH.read_text(encoding="utf-8")
     )
-    failures = parse_lychee_failures(lychee_output.read_text(encoding="utf-8"))
+    content = lychee_output.read_text(encoding="utf-8")
+    validate_report(content, os.environ.get("LYCHEE_EXIT_CODE", "2"))
+    failures = parse_lychee_failures(content)
 
     final = [
         failure

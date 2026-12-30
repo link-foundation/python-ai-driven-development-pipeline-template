@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { isTransient, uploadWithRetry, discoverArtifactsWithRetry, downloadWithRetry } from '../.github/actions/artifact/transport.mjs';
 import { findFiles, packagePages } from '../.github/actions/artifact/files.mjs';
@@ -262,4 +264,18 @@ test('archiver-utils and readdir-glob use patched glob and minimatch without cha
   assert.ok(bytes.subarray(0, 4).equals(Buffer.from('PK\x03\x04', 'latin1')));
   assert.ok(bytes.equals(await zip()), 'ZIP bytes are deterministic');
   for (const name of ['a/one.txt', 'a/b/two.txt', '.hidden.txt']) assert.ok(bytes.includes(Buffer.from(name)));
+});
+
+test('the locked Secretlint CLI detects synthetic Basic Auth credentials', () => {
+  const result = spawnSync(process.execPath, [
+    '.github/actions/artifact/node_modules/secretlint/bin/secretlint.js',
+    '--stdinFileName=secret.txt',
+  ], {
+    cwd: fileURLToPath(new URL('../', import.meta.url)),
+    input: ['https://', 'user:', randomBytes(16).toString('hex'), '@example.com/'].join(''),
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /secretlint-rule-basicauth/);
 });

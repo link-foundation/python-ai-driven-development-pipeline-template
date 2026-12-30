@@ -30,6 +30,9 @@ state = Path(os.environ['FAKE_GH_STATE'])
 responses = json.loads(state.read_text())
 response = responses.pop(0)
 state.write_text(json.dumps(responses))
+if response.startswith('['):
+    print(response)
+    sys.exit(0)
 if response == 'OK':
     print('[]')
     sys.exit(0)
@@ -166,3 +169,23 @@ def test_debug_mode_exposes_the_raw_api_replies(tmp_path: Path) -> None:
     assert result.stdout.count('{"message":"mocked GitHub API error"}') == 3
     assert output == "enabled=unknown\nstate=unknown\n"
     assert not remaining
+
+
+def test_comparison_records(tmp_path):
+    change = dict(
+        change_type="added",
+        manifest="uv.lock",
+        ecosystem="pip",
+        name="demo",
+        version="1",
+    )
+    valid = json.dumps([change])
+    for bad in [
+        "[{}]",
+        valid + "[]",
+        json.dumps([change, change | {"version": None}]),
+        json.dumps([change | {"change_type": "modified"}]),
+    ]:
+        result, output, left = run_probe(tmp_path, [bad] * 3)
+        assert result.returncode and "state=unknown" in output and not left
+    assert run_probe(tmp_path, [valid])[0].returncode == 0

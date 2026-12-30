@@ -129,19 +129,18 @@ jobs:
       # actionlint image above it reports nothing, and stays silent until
       # someone reintroduces a mutable image reference (issue #75).
       - name: Audit for pedantic-only high-severity findings
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ZIZMOR_BUDGET_SECONDS: 240
-          PIPX_HOME: ${{ runner.temp }}/zizmor-pipx
-          PIPX_SHARED_LIBS: ${{ runner.temp }}/zizmor-pipx/shared
-          PIPX_BIN_DIR: ${{ runner.temp }}/zizmor-pipx/bin
-        run: |
-          bash scripts/run-with-budget-warning.sh "$ZIZMOR_BUDGET_SECONDS" \
-            "Audit pedantic workflow findings" \
-            pipx run "zizmor==$ZIZMOR_VERSION" --config .github/zizmor.yml \
-            --persona pedantic --min-severity high --min-confidence high \
-            .github/workflows
+        timeout-minutes: 4
+        uses: zizmorcore/zizmor-action@v0.8.1
+        with:
+          advanced-security: false
+          annotations: true
+          config: .github/zizmor.yml
+          inputs: .github/workflows
+          online-audits: true
+          persona: pedantic
+          min-confidence: high
+          min-severity: high
+          version: ${{ env.ZIZMOR_VERSION }}
 
   # actionlint checks inline workflow shells; standalone scripts need this pass.
   shellcheck:
@@ -291,6 +290,7 @@ jobs:
 
       - name: Check aggregate pipeline status
         env:
+          REQUIRED_JOBS: actionlint zizmor shellcheck artifact-roundtrip
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}

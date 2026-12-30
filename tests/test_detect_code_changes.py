@@ -284,3 +284,84 @@ def test_failed_comparison_never_emits_outputs(
     assert completed.returncode != 0
     assert "comparison failed" in completed.stderr
     assert output == ""
+
+
+@pytest.mark.parametrize(
+    "kind", ["empty", "generated", "custom", "executable", "symlink", "move", "source"]
+)
+def test_marker(repo, tmp_path, kind):
+    base = git(repo, "rev-parse", "HEAD")
+    marker = repo / ".gitkeep"
+    if kind == "source":
+        commit(repo, "run.py")
+    if kind == "symlink":
+        marker.symlink_to("src/initial.py")
+    else:
+        marker.write_text(
+            {
+                "custom": "keep me",
+                "generated": "# .gitkeep file auto-generated at 2026-12-25T18:13:45.245Z for PR creation at branch issue-24-15beab92b729 for issue https://github.com/link-assistant/hive-runners/issues/24\n",
+            }.get(kind, "")
+        )
+    if kind == "executable":
+        marker.chmod(0o755)
+    if kind == "move":
+        git(repo, "rm", "src/initial.py")
+    git(repo, "add", "-f", ".gitkeep")
+    git(repo, "commit", "-qm", "marker")
+    result, out = run_detector(
+        repo,
+        tmp_path,
+        "pull_request",
+        GITHUB_BASE_SHA=base,
+        GITHUB_HEAD_SHA=git(repo, "rev-parse", "HEAD"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("any-code-changed=false" in out) == (kind in ("empty", "generated"))
+
+
+def test_last_green(repo, monkeypatch):
+    import json
+
+    from scripts import detect_code_changes as detector
+
+    green = git(repo, "rev-parse", "HEAD")
+    divergent = commit(repo, "other.py")
+    git(repo, "checkout", "-q", green)
+    red = commit(repo, "broken.py")
+    newer = commit(repo, "docs.md")
+    monkeypatch.chdir(repo)
+    for key, value in dict(
+        GITHUB_REPOSITORY="a/b",
+        GH_TOKEN="fixture",
+        GITHUB_BEFORE_SHA=red,
+        GITHUB_EVENT_NAME="push",
+    ).items():
+        monkeypatch.setenv(key, value)
+
+    def page(shas):
+        return subprocess.CompletedProcess(
+            [],
+            0,
+            json.dumps(
+                dict(
+                    total_count=101,
+                    workflow_runs=[
+                        dict(
+                            event="push",
+                            head_branch="main",
+                            conclusion="success",
+                            head_sha=s,
+                        )
+                        for s in shas
+                    ],
+                )
+            ),
+        )
+
+    pages = iter(
+        [page([newer, divergent]), page([green]), subprocess.CompletedProcess([], 1)]
+    )
+    monkeypatch.setattr(detector, "run_gh", lambda *a, **k: next(pages))
+    assert detector.get_changed_files() == ["broken.py", "docs.md"]
+    assert detector.get_changed_files() == ["docs.md"]

@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from .lychee_report import failure_entry, failure_lines
+    from .lychee_report import failure_entry, failure_lines, validate_report
 else:
-    from lychee_report import failure_entry, failure_lines
+    from lychee_report import failure_entry, failure_lines, validate_report
 
 WAYBACK_API = "https://archive.org/wayback/available?url="
 DEFAULT_LYCHEE_OUTPUT = Path("lychee/out.md")
@@ -183,7 +183,8 @@ def main() -> int:
 
     try:
         content = output_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as error:
+        validate_report(content, os.environ.get("LYCHEE_EXIT_CODE", "2"))
+    except (OSError, ValueError) as error:
         print(f"::error::Cannot read lychee report {output_path}: {error}")
         set_output("all_archived", "false")
         return 1

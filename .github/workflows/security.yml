@@ -31,6 +31,8 @@ jobs:
     # the full source, retaining every default query and both languages.
     env:
       CODEQL_ACTION_DIFF_INFORMED_QUERIES: 'false'
+      CODEQL_EXTRACTOR_PYTHON_ENABLE_SITE: '1'
+      PYTHONNOUSERSITE: '1'
       LGTM_PYTHON_SETUP_VERSION: '3'
       CODEQL_EXTRACTOR_PYTHON_OPTION_PYTHON_EXECUTABLE_NAME: python3
     concurrency:
@@ -56,6 +58,10 @@ jobs:
         with:
           python-version: '3.14.10'
 
+      - name: Verify isolated Python gzip support
+        if: matrix.language == 'python'
+        run: python3 -s -c 'import gzip'
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4.39.3
         with:
@@ -68,6 +74,7 @@ jobs:
         uses: github/codeql-action/autobuild@v4.39.3
 
       - name: Analyze
+        id: analyze
         uses: github/codeql-action/analyze@v4.39.3
         env:
           CODEQL_ACTION_EXTRA_OPTIONS: >-
@@ -77,6 +84,12 @@ jobs:
 
       - name: Reject CodeQL findings
         run: python scripts/check_codeql_results.py codeql-results codeql-results/interpreter
+
+      - name: Verify stored CodeQL analysis
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SARIF_ID: ${{ steps.analyze.outputs.sarif-id }}
+        run: bash scripts/check-codeql-upload.sh
 
       - name: Preserve CodeQL reports
         if: always()
@@ -113,6 +126,8 @@ jobs:
         if: github.event_name == 'pull_request' && steps.graph.outputs.enabled == 'true'
         uses: actions/dependency-review-action@v5.0.0
         with:
+          show-openssf-scorecard: true
+          warn-on-openssf-scorecard-level: 0
           fail-on-severity: high
           comment-summary-in-pr: on-failure
 
@@ -136,6 +151,7 @@ jobs:
 
       - name: Check aggregate pipeline status
         env:
+          REQUIRED_JOBS: dependency-audit codeql dependency-review
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref }}

@@ -271,3 +271,37 @@ def test_clean_sarif_requires_interpreter_evidence(tmp_path, content):
     if content and content.strip():
         assert f"interpret-results.log:{len(content.splitlines())}:" in result.stdout
         assert content.splitlines()[-1] in result.stdout
+
+
+@pytest.mark.parametrize(
+    "change",
+    [None, {}, {"sarif_id": "old"}, {"commit_sha": "old"}, {"error": "Unknown Error"}],
+)
+def test_stored_analysis(tmp_path, change):
+    import os
+
+    (tmp_path / "clean.sarif").write_text(json.dumps(report()))
+    assert gate(tmp_path).returncode == 0
+    gh = tmp_path / "gh"
+    gh.write_text("""#!/bin/bash
+[[ "$*" == *"analyses?sarif_id=current" ]] || exit 1
+echo "$ROWS"
+""")
+    gh.chmod(0o755)
+    rows = (
+        []
+        if change is None
+        else [dict(sarif_id="current", commit_sha="abc", error="") | change]
+    )
+    result = subprocess.run(
+        ["bash", str(SCRIPT.with_name("check-codeql-upload.sh"))],
+        env=dict(
+            PATH=f"{tmp_path}:{os.environ['PATH']}",
+            GITHUB_REPOSITORY="a/b",
+            GITHUB_SHA="abc",
+            SARIF_ID="current",
+            ROWS=json.dumps(rows),
+        ),
+        timeout=5,
+    )
+    assert (result.returncode == 0) == (change == {})

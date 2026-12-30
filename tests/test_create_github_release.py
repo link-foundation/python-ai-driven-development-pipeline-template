@@ -22,6 +22,12 @@ spec.loader.exec_module(module)  # type: ignore[union-attr]
 @pytest.fixture(autouse=True)
 def absent_github_release(monkeypatch):
     """Keep release creation tests offline unless they supply an existing release."""
+    monkeypatch.setattr(module, "packaged_commit", lambda: "a" * 40)
+    monkeypatch.setattr(
+        module,
+        "request_json",
+        lambda *a, **kw: (200, dict(object=dict(type="commit", sha="a" * 40))),
+    )
     monkeypatch.setattr(module, "get_github_release", lambda *args: None, raising=False)
 
 
@@ -225,6 +231,8 @@ def test_create_release_uses_layout_aware_tag_and_title(monkeypatch) -> None:
             "py_v1.2.3",
             "--repo",
             "owner/repo",
+            "--target",
+            "a" * 40,
             "--title",
             "[Python] 1.2.3",
             "--notes",
@@ -388,3 +396,52 @@ def test_promote_staged_release_without_rewriting_notes(monkeypatch):
             "--prerelease=false",
         ]
     ]
+
+
+@pytest.mark.parametrize("first,second", [(404, "a"), (404, "b"), (200, "b")])
+def test_tag_tracks_packaged_head(monkeypatch, first, second):
+    responses = iter(
+        [
+            (first, dict(object=dict(type="commit", sha="b" * 40))),
+            (200, dict(object=dict(type="commit", sha=second * 40))),
+        ]
+    )
+    monkeypatch.setattr(module, "request_json", lambda *a, **k: next(responses))
+    commands = []
+    monkeypatch.setattr(module, "run_command", commands.append)
+    if second == "b":
+        with pytest.raises(module.ReleaseError):
+            module.create_release("1.2.3", "owner/repo", "notes")
+    else:
+        module.create_release("1.2.3", "owner/repo", "notes")
+    assert bool(commands) == (first == 404)
+    if commands:
+        assert commands[0][commands[0].index("--target") + 1] == "a" * 40
+
+
+def test_peeled_tag(monkeypatch):
+    replies = iter([dict(type="tag", sha="b" * 40), dict(type="commit", sha="a" * 40)])
+    monkeypatch.setattr(
+        module, "request_json", lambda *a, **kw: (200, dict(object=next(replies)))
+    )
+    module.verify_tag("a/b", "v1", "a" * 40)
+
+
+@pytest.mark.parametrize("target", ["a", "b"])
+def test_concurrent_release_requires_packaged_tag(monkeypatch, target):
+    releases = iter([None, dict(tag_name="v1.2.3", draft=False, prerelease=False)])
+    monkeypatch.setattr(module, "get_github_release", lambda *_: next(releases))
+    responses = iter(
+        [(404, {}), (200, dict(object=dict(type="commit", sha=target * 40)))]
+    )
+    monkeypatch.setattr(module, "request_json", lambda *a, **k: next(responses))
+
+    def duplicate(cmd):
+        raise module.ReleaseError("already exists")
+
+    monkeypatch.setattr(module, "run_command", duplicate)
+    if target == "b":
+        with pytest.raises(module.ReleaseError, match="packaged commit"):
+            module.create_release("1.2.3", "owner/repo", "notes")
+    else:
+        module.create_release("1.2.3", "owner/repo", "notes")

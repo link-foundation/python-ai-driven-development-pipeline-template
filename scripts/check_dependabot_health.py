@@ -20,20 +20,90 @@ else:
 REBASE_BANNER = "Dependabot is rebasing this PR"
 
 
+def configured_groups(path):
+    """Only a readable v2 update plan can establish retirement."""
+    try:
+        import yaml
+
+        config = yaml.safe_load(path.read_text())
+        updates = config["updates"]
+        groups = config.get("multi-ecosystem-groups", {})
+        if (
+            config["version"] != 2
+            or not isinstance(groups, dict)
+            or not isinstance(updates, list)
+            or not updates
+            or not all(
+                isinstance(k, str) and isinstance(v, dict) for k, v in groups.items()
+            )
+        ):
+            return None
+        for entry in updates:
+            if (
+                not isinstance(entry["package-ecosystem"], str)
+                or not entry["package-ecosystem"].strip()
+                or not (entry.get("directory") or entry.get("directories"))
+            ):
+                return None
+            if "multi-ecosystem-group" in entry:
+                if entry["multi-ecosystem-group"] not in groups:
+                    return None
+            elif entry["schedule"]["interval"] not in {
+                "daily",
+                "weekly",
+                "monthly",
+                "quarterly",
+                "semiannually",
+                "yearly",
+                "cron",
+            }:
+                return None
+        return set(groups)
+    except ImportError:
+        return None
+    except OSError, AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError:
+        return None
+
+
+def retired_group(pull, groups):
+    title = pull.get("title") or ""
+    match = re.fullmatch(
+        r'Bump the "([\w-]+)" group with \d+ updates? across multiple ecosystems', title
+    )
+    if groups is None or not match or match[1] in groups:
+        return False
+    ref = (pull.get("head") or {}).get("ref", "")
+    return bool(
+        re.fullmatch(
+            "dependabot/" + re.escape(match[1].replace("-", "_")) + "-[0-9a-f]{10}", ref
+        )
+    )
+
+
 def find_stuck(
     pulls: list[dict],
     *,
     now: dt.datetime,
+    config: Path | None = Path(".github/dependabot.yml"),
     max_open_days: int = 14,
     max_rebase_banners: int = 2,
 ) -> list[tuple[dict, list[str]]]:
     """Select open Dependabot PRs exceeding either independent threshold."""
+    groups = configured_groups(config) if config else None
     stuck = []
     for pull in pulls:
+        if pull.get("state") not in ("open", "closed"):
+            raise ValueError("Invalid pull-request state")
+        if pull["state"] == "closed" or ("user" in pull and pull["user"] is None):
+            continue
+        user = pull.get("user")
         if (
-            pull["state"] != "open"
-            or (pull.get("user") or {}).get("login") != "dependabot[bot]"
+            not isinstance(user, dict)
+            or not isinstance(user.get("login"), str)
+            or not user["login"].strip()
         ):
+            raise ValueError("Missing pull-request author login")
+        if user["login"] != "dependabot[bot]":
             continue
         created = dt.datetime.fromisoformat(pull["created_at"].replace("Z", "+00:00"))
         if created.tzinfo is None:
@@ -42,9 +112,14 @@ def find_stuck(
         age = now - created
         reasons = []
         if age > dt.timedelta(days=max_open_days):
-            reasons.append(
-                f"open for {age.total_seconds() / 86400:.2f} days (limit {max_open_days})"
-            )
+            if retired_group(pull, groups):
+                print(
+                    f"::notice::Review and close retired multi-ecosystem group PR #{int(pull['number'])}"
+                )
+            else:
+                reasons.append(
+                    f"open for {age.total_seconds() / 86400:.2f} days (limit {max_open_days})"
+                )
         banners = (pull.get("body") or "").count(REBASE_BANNER)
         if banners > max_rebase_banners:
             reasons.append(
@@ -108,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
         stuck = find_stuck(
             pulls,
             now=dt.datetime.now(dt.timezone.utc),
+            config=Path(".github/dependabot.yml")
+            if args.repo == os.environ.get("GITHUB_REPOSITORY")
+            else None,
             max_open_days=args.max_open_days,
             max_rebase_banners=args.max_rebase_banners,
         )

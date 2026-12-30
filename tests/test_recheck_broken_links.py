@@ -14,6 +14,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 from scripts import recheck_broken_links as module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -333,6 +335,8 @@ def test_recheck_step_recovers_only_healthy_urls_and_never_reasks_a_404(
         report.write_text(
             "\n".join(
                 [
+                    "| Total | 4 |",
+                    "| Errors | 4 |",
                     "## Errors per input",
                     f"- [ERROR] <{base}/healthy> | Connection reset by peer",
                     f"- [ERROR] <{base}/dead> | Connection reset by peer",
@@ -368,8 +372,11 @@ def test_recheck_step_recovers_only_healthy_urls_and_never_reasks_a_404(
         server.server_close()
 
 
+@pytest.mark.parametrize(("count", "entries"), [(1, 1), (2, 2), (2, 1)])
 def test_releases_the_gate_only_when_every_unanswered_link_recovered(
     tmp_path: Path,
+    count: int,
+    entries: int,
 ) -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _get_handler({}, status=200))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -377,7 +384,11 @@ def test_releases_the_gate_only_when_every_unanswered_link_recovered(
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}"
         report = tmp_path / "out.md"
-        report.write_text(f"- [TIMEOUT] <{base}/slow> | Timeout\n", encoding="utf-8")
+        report.write_text(
+            f"| Total | {count} |\n| Timeouts | {count} |\n"
+            + f"- [TIMEOUT] <{base}/slow> | Timeout\n" * entries,
+            encoding="utf-8",
+        )
         recovered_path = tmp_path / "recovered.txt"
         output_path = tmp_path / "github-output.txt"
 
@@ -392,7 +403,11 @@ def test_releases_the_gate_only_when_every_unanswered_link_recovered(
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "all_recovered=true" in output_path.read_text(encoding="utf-8")
+        if count != entries:
+            assert not output_path.exists()
+            assert not recovered_path.exists()
+        else:
+            assert "all_recovered=true" in output_path.read_text(encoding="utf-8")
     finally:
         server.shutdown()
         server.server_close()
@@ -413,7 +428,7 @@ def test_exits_0_even_when_the_report_is_missing_entirely(tmp_path: Path) -> Non
 def test_nothing_to_reask_when_every_failure_carrying_a_status(tmp_path: Path) -> None:
     report = tmp_path / "out.md"
     report.write_text(
-        "* [404] https://example.com/missing | Rejected status code: 404 Not Found\n",
+        "| Total | 1 |\n| Errors | 1 |\n* [404] https://example.com/missing | Rejected status code: 404 Not Found\n",
         encoding="utf-8",
     )
 
