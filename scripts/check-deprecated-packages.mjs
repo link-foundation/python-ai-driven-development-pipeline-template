@@ -44,13 +44,14 @@ async function readVersion({ name, version }, fetchVersion) {
       if (response.status === 404) return { error: 'version was not found (404)' };
       if (!response.ok) throw new Error(`registry returned HTTP ${response.status}`);
       const manifest = await response.json();
-      if (manifest?.name !== name || manifest?.version !== version) {
+      if (manifest?.name !== name || typeof manifest?.version !== 'string'
+          || !manifest.version || (version !== 'latest' && manifest.version !== version)) {
         return { error: 'registry returned a different package or version' };
       }
       if ('deprecated' in manifest && typeof manifest.deprecated !== 'string') {
         return { error: 'registry returned an invalid deprecation field' };
       }
-      return { deprecated: manifest.deprecated };
+      return { deprecated: manifest.deprecated, version: manifest.version };
     } catch (error) {
       if (attempt >= maxAttempts) return { error: error.message };
       await delay(attempt * 250);
@@ -93,12 +94,8 @@ export async function checkScannerUpdates(packages, fetchVersion = fetch, log = 
   const scanners = new Set(['secretlint', '@secretlint/core', '@secretlint/source-creator']);
   for (const { name, version } of packages) {
     if (!scanners.has(name)) continue;
-    const response = await fetchVersion(new URL(encodeURIComponent(name) + '/latest', registry), {
-      signal: AbortSignal.timeout(requestTimeoutMs),
-    });
-    if (!response.ok) throw new Error('Cannot check latest ' + name);
-    const latest = await response.json();
-    if (latest.name !== name || !latest.version) throw new Error('Invalid metadata for ' + name);
+    const latest = await readVersion({ name, version: 'latest' }, fetchVersion);
+    if (latest.error) throw new Error('Cannot check latest ' + name + ': ' + latest.error);
     if (latest.version !== version) {
       annotation('warning', name + ' locked at ' + version + ', latest ' + latest.version, log);
     }

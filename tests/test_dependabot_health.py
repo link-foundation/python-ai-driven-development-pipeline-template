@@ -193,21 +193,18 @@ def test_retired_group(tmp_path, capsys):
     config.write_text(
         "version: 2\nupdates: [{package-ecosystem: pip, directory: /, schedule: {interval: weekly}}]\n"
     )
-    groups = health.configured_groups(config)
-    assert not health.find_stuck([row], now=NOW, groups=groups)
+    assert not health.find_stuck([row], now=NOW, config=config)
     assert "retired" in capsys.readouterr().out
     assert health.find_stuck(
-        [row | dict(body=health.REBASE_BANNER * 3)], now=NOW, groups=groups
+        [row | dict(body=health.REBASE_BANNER * 3)], now=NOW, config=config
     )
-    assert health.find_stuck([row | dict(head={})], now=NOW, groups=groups)
+    assert health.find_stuck([row | dict(head={})], now=NOW, config=config)
     for extra in [
         "multi-ecosystem-groups: {all-dependencies: {schedule: {interval: weekly}}}",
         "updates: null",
     ]:
         config.write_text(config.read_text() + extra + "\n")
-        assert health.find_stuck(
-            [row], now=NOW, groups=health.configured_groups(config)
-        )
+        assert health.find_stuck([row], now=NOW, config=config)
 
 
 @pytest.mark.parametrize(
