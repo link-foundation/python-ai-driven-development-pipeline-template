@@ -26,7 +26,7 @@ class FakeEndpoints:
     def __init__(self) -> None:
         self.oidc_status = 200
         self.mint_status = 200
-        self.mint_body = "{}"
+        self.mint_body = json.dumps({"token": "pypi-short-lived-token"})
         self.project_status = 200
         self.auth_status = 200
         self.blob_status = 202
@@ -87,12 +87,7 @@ class FakeEndpoints:
                 if length:
                     self.rfile.read(length)
                 if self.path.startswith("/_/oidc/mint-token"):
-                    if fake.mint_status == 200:
-                        self._respond(
-                            200, json.dumps({"token": "pypi-short-lived-token"})
-                        )
-                    else:
-                        self._respond(fake.mint_status, fake.mint_body)
+                    self._respond(fake.mint_status, fake.mint_body)
                 elif "/blobs/uploads/" in self.path:
                     headers = {}
                     if fake.blob_status == 202:
@@ -454,3 +449,10 @@ esac
         )
     assert ("upload session cancelled" in result.stdout) == (delete == "204")
     assert "opaque" not in result.stdout + result.stderr
+
+
+def test_missing_minted_token_blocks_publication(fake_endpoints):
+    fake_endpoints.mint_body = "{}"
+    result = run_script(pypi_only_env(fake_endpoints))
+    assert result.returncode != 0
+    assert "no usable token" in result.stdout

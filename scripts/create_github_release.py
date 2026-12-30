@@ -71,7 +71,7 @@ def run_command(cmd: list[str], check: bool = True) -> subprocess.CompletedProce
             f"Error: Command failed with exit code {result.returncode}",
             file=sys.stderr,
         )
-        sys.exit(result.returncode)
+        raise ReleaseError(f"{cmd[0]} exited with status {result.returncode}")
 
     return result
 
@@ -282,7 +282,19 @@ def create_release(
     elif existing is not None:
         cmd.append("--prerelease=false")
 
-    run_command(cmd)
+    try:
+        run_command(cmd)
+    except ReleaseError:
+        # A concurrent writer or a lost response may have completed creation.
+        # Never repeat the write or accept a different publication state.
+        if existing is not None:
+            raise
+        receipt = get_github_release(repository, tag)
+        if not receipt or receipt["draft"] or receipt["prerelease"] != prerelease:
+            raise
+        verify_tag(repository, tag, commit)
+        print(f"Confirmed concurrent publication of {tag} at {commit}")
+        return
     verify_tag(repository, tag, commit)
     print(f"\n✅ GitHub release {tag} created successfully!")
 

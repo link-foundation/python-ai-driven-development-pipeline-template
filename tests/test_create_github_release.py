@@ -425,3 +425,23 @@ def test_peeled_tag(monkeypatch):
         module, "request_json", lambda *a, **kw: (200, dict(object=next(replies)))
     )
     module.verify_tag("a/b", "v1", "a" * 40)
+
+
+@pytest.mark.parametrize("target", ["a", "b"])
+def test_concurrent_release_requires_packaged_tag(monkeypatch, target):
+    releases = iter([None, dict(tag_name="v1.2.3", draft=False, prerelease=False)])
+    monkeypatch.setattr(module, "get_github_release", lambda *_: next(releases))
+    responses = iter(
+        [(404, {}), (200, dict(object=dict(type="commit", sha=target * 40)))]
+    )
+    monkeypatch.setattr(module, "request_json", lambda *a, **k: next(responses))
+
+    def duplicate(cmd):
+        raise module.ReleaseError("already exists")
+
+    monkeypatch.setattr(module, "run_command", duplicate)
+    if target == "b":
+        with pytest.raises(module.ReleaseError, match="packaged commit"):
+            module.create_release("1.2.3", "owner/repo", "notes")
+    else:
+        module.create_release("1.2.3", "owner/repo", "notes")

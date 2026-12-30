@@ -75,11 +75,18 @@ http() {
 
 CURL_USER_AGENT="release-preflight (github.com/link-foundation/python-ai-driven-development-pipeline-template)"
 
-# First match of `"key": "<value>"` in a JSON payload -- enough for the flat
-# responses in play here and free of jq/node dependencies this template does
-# not otherwise have.
+# Read a single nonempty token from the expected JSON object.
 json_string() {
-  printf '%s' "$1" | sed -n "s/.*\"$2\" *: *\"\([^\"]*\)\".*/\1/p" | head -n 1
+  printf '%s' "$1" | python3 -c '
+import json, sys
+try:
+    body = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+value = body.get(sys.argv[1]) if isinstance(body, dict) else None
+if isinstance(value, str) and value and not any(c.isspace() for c in value):
+    print(value)
+' "$2"
 }
 
 # Warehouse's 422 body is structured JSON, often with multiple lines. Decode
@@ -187,7 +194,11 @@ check_pypi() {
     200)
       # The response carries a short-lived upload token; it is deliberately
       # not printed.
-      ok 'PyPI minted a short-lived upload token via trusted publishing'
+      if [ -n "$(json_string "${response%"${NEWLINE}"*}" token)" ]; then
+        ok 'PyPI minted a short-lived upload token via trusted publishing'
+      else
+        unknown 'the PyPI mint endpoint answered 200 but returned no usable token'
+      fi
       ;;
     400 | 401 | 403)
       bad "PyPI refused to mint an upload token (${status}) -- the trusted-publisher mapping for this repository/workflow is missing or does not match, and the publish step would be rejected"
