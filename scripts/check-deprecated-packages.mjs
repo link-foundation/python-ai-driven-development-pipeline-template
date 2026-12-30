@@ -89,13 +89,31 @@ export async function checkDeprecations(
   return unanswered > 0 || (strict && deprecated > 0) ? 1 : 0;
 }
 
+export async function checkScannerUpdates(packages, fetchVersion = fetch, log = console.log) {
+  const scanners = new Set(['secretlint', '@secretlint/core', '@secretlint/source-creator']);
+  for (const { name, version } of packages) {
+    if (!scanners.has(name)) continue;
+    const response = await fetchVersion(new URL(encodeURIComponent(name) + '/latest', registry), {
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+    if (!response.ok) throw new Error('Cannot check latest ' + name);
+    const latest = await response.json();
+    if (latest.name !== name || !latest.version) throw new Error('Invalid metadata for ' + name);
+    if (latest.version !== version) {
+      annotation('warning', name + ' locked at ' + version + ', latest ' + latest.version, log);
+    }
+  }
+}
+
 async function main() {
   const inventory = fileURLToPath(new URL('./audit-npm-locks.sh', import.meta.url));
   const locks = execFileSync('bash', [inventory, '--list0'], { encoding: 'utf8' })
     .split('\0')
     .filter(Boolean)
     .map((path) => [path, JSON.parse(readFileSync(path, 'utf8'))]);
-  return checkDeprecations(collectRegistryPackages(locks), {
+  const packages = collectRegistryPackages(locks);
+  if (process.env.GITHUB_EVENT_NAME === 'schedule') await checkScannerUpdates(packages);
+  return checkDeprecations(packages, {
     strict: process.env.DEPRECATED_FAIL === 'true',
   });
 }

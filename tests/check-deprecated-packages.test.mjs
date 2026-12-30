@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { checkDeprecations, collectRegistryPackages } from '../scripts/check-deprecated-packages.mjs';
+import { checkScannerUpdates, checkDeprecations, collectRegistryPackages } from '../scripts/check-deprecated-packages.mjs';
 
 const lock = {
   packages: {
@@ -66,4 +66,12 @@ test('missing, malformed and repeatedly unavailable responses fail in report mod
     log() {},
     fetchVersion: async () => Response.json({ name: 'wrong', version: '0.0.0' }),
   }), 1);
+});
+
+test('scheduled scanner comparison reports drift', async () => {
+  const messages = [];
+  await checkScannerUpdates([{ name: 'secretlint', version: '14' }],
+    async () => Response.json({ name: 'secretlint', version: '15' }),
+    message => messages.push(message));
+  assert.match(messages[0], /warning.*secretlint locked at 14, latest 15/);
 });

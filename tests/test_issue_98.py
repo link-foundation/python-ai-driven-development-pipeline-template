@@ -59,7 +59,7 @@ def test_zizmor_has_one_supported_version_and_checks_low_confidence() -> None:
     """The action, pedantic check and reproduction must use the same pin."""
     workflow = read_workflow("workflows.yml")
     job = workflow_job_block(workflow, "zizmor")
-    assert_action_reference_count(job, "zizmorcore/zizmor-action", 1)
+    assert_action_reference_count(job, "zizmorcore/zizmor-action", 2)
     assert re.search(r"^  ZIZMOR_VERSION: ['\"]?\d+\.\d+\.\d+['\"]?$", workflow, re.M)
     guard = workflow_step_block(job, "Check zizmor action/CLI compatibility")
     assert "python3 scripts/check_zizmor_compatibility.py" in guard
@@ -68,7 +68,7 @@ def test_zizmor_has_one_supported_version_and_checks_low_confidence() -> None:
         "Audit workflow files"
     )
     assert "version: ${{ env.ZIZMOR_VERSION }}" in job
-    assert workflow.count('pipx run "zizmor==$ZIZMOR_VERSION"') == 2
+    assert job.count("version: ${{ env.ZIZMOR_VERSION }}") == 2
     assert "min-confidence: low" in job
     assert "--min-confidence low --persona regular" in workflow
 
@@ -88,7 +88,7 @@ def test_npx_scanners_are_exactly_pinned() -> None:
     manifest = json.loads((action / "package.json").read_text())
     lock = json.loads((action / "package-lock.json").read_text())
     version = manifest["devDependencies"]["secretlint"]
-    assert re.fullmatch(r"14\.\d+\.\d+", version)
+    assert re.fullmatch(r"15\.\d+\.\d+", version)
     assert lock["packages"]["node_modules/secretlint"]["version"] == version
     preset = "@secretlint/secretlint-rule-preset-recommend"
     assert preset not in manifest["devDependencies"]
